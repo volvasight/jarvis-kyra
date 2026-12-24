@@ -1,0 +1,73 @@
+# Jarvis — asisten pribadi Kyra di HP
+
+Jarvis tinggal di HP Kyra: otaknya model AI lewat **9router** atau API key,
+ingatannya **Memora** di laptop Kyra, tangannya bisa mengoperasikan HP,
+suaranya Bahasa Indonesia, dan dia anggota kantor **Muse Talk** — Paijo
+(manager) memberi tugas lewat grup, Jarvis mengerjakan lalu melapor balik.
+
+Versi 0.1.0 berisi 4 fase sekaligus.
+
+## Fase 1 — Chat + otak + Memora
+
+1. Tab **Pengaturan → Otak**: pilih preset.
+   - **9router**: base URL `http://IP-tailscale-laptop:20128/v1`, model = nama combo/model di 9router. API key kosongkan bila 9router-mu tanpa key.
+   - **OpenRouter**: base URL terisi otomatis, isi API key + nama model.
+   - **Custom**: endpoint OpenAI-compatible apa pun.
+2. **Ingatan — Memora**: URL MCP (mis. `https://namalaptop.tailnet.ts.net/mcp`) + API key Memora.
+3. Tap **Tes koneksi otak** dan **Tes Memora**, lalu **Simpan pengaturan**.
+4. Ngobrol di tab **Ngobrol** (suara) atau **Chat** (ketik). Jejak pemakaian Memora
+   tampil di chat; menulis ke Memora selalu minta izinmu dulu.
+
+API key disimpan terenkripsi AES/GCM Android Keystore. Tidak ada key/URL pribadi
+yang tertanam di kode.
+
+## Fase 2 — Tangan (operasikan HP)
+
+1. Pengaturan → **Tangan** → **Buka Accessibility** → nyalakan **Tangan Jarvis**.
+   Android 13+: bila abu-abu, Pengaturan → Aplikasi → Jarvis → ⋮ →
+   *Izinkan pengaturan terbatas*, lalu nyalakan.
+2. **Izin capsule** (overlay) agar pill langkah + tombol STOP melayang saat bekerja.
+3. Perintah contoh: "Jarvis, buka WhatsApp, cari chat Sina, ketik draft …"
+   Sebelum kirim/bayar/hapus, Jarvis minta izinmu.
+
+Rem yang tidak bisa dimatikan model:
+
+- Aplikasi banking, e-wallet, authenticator, password manager, Muse Talk,
+  dan Jarvis sendiri **terlarang keras**.
+- Aplikasi baru wajib izinmu: *Izinkan selalu / Sekali ini / Tolak*.
+- Tombol Kirim/Bayar/Hapus/Transfer/Beli wajib kartu izin tiap kali.
+- Password/PIN/OTP tidak pernah diketik Jarvis.
+- Maks 15 langkah per tugas, STOP selalu tersedia.
+
+## Fase 3 — Suara penuh
+
+- Tap mic: bicara Bahasa Indonesia, jawaban dibacakan (TTS bisa dimatikan).
+- **Dengar terus kata bangun** (Pengaturan → Suara, default mati): ucapkan
+  "Jarvis" lalu perintahmu, atau "Jarvis, bukakan …" satu napas.
+  Jujur: ini pengenal suara Android yang berputar, **bukan** wake word offline
+  sherpa-onnx — baterai lebih boros dan kualitasnya tergantung layanan suara HP.
+  Notifikasi foreground menunjukkan Jarvis sedang mendengarkan, ada tombol Matikan.
+
+## Fase 4 — Kantor Muse Talk
+
+1. Tab **Kantor** → **Gabung grup**. Token agen tersimpan terenkripsi Keystore.
+2. Pengaturan → Kantor → nyalakan **Pantau grup** (cek tiap 5 menit selama
+   aplikasi hidup, hemat kuota).
+3. Pesan grup yang menyebut `@jarvis` dijalankan sebagai tugas; laporannya
+   diposting balik ke grup (+ report ke tugas bila ada). Pesan tanpa @jarvis
+   tidak dieksekusi.
+
+## Batas jujur v0.1.0
+
+- Belum dites di HP Kyra; build CI + emulator dulu sebelum dianggap beres.
+- Wake word masih recognizer Android, belum sherpa-onnx offline.
+- Tangan perlu izin Accessibility manual dan bisa gagal di aplikasi yang
+  layarnya tidak terbaca accessibility (game, canvas, FLAG_SECURE).
+- Pantau grup berjalan selama proses aplikasi hidup; bukan push notification.
+- APK debug (belum release signing).
+
+## Kredit pola
+
+- Maid Native (MIT) — pola MCP Streamable HTTP + enkripsi Keystore.
+- ClosePaw (Apache-2.0) — pola capsule + rem hard-block/izin per aplikasi.
+- judejulius/jarvis (GPL-3.0) — pola suara/island sebagai referensi saja, tanpa kode.
