@@ -195,15 +195,15 @@ class BrainClient(private val http: OkHttpClient = McpClient.sharedHttp) {
         // Rem 4: aksi berisiko wajib kartu izin tiap kali.
         val label = node?.text?.ifBlank { node.desc }.orEmpty()
         if ((action == "tap" || action == "long_press") && isRiskyText(label)) {
-            onEvent(BrainEvent.Trace("HP · aksi berisiko "$label" menunggu izin…"))
-            if (!guard.approveRisky("Tekan tombol "$label" di $targetPkg?")) {
-                onEvent(BrainEvent.Trace("HP · "$label" dibatalkan Kyra."))
-                return "Kyra membatalkan menekan "$label". Jangan ulangi tanpa izinnya."
+            onEvent(BrainEvent.Trace("HP · aksi berisiko '$label' menunggu izin…"))
+            if (!guard.approveRisky("Tekan tombol '$label' di $targetPkg?")) {
+                onEvent(BrainEvent.Trace("HP · '$label' dibatalkan Kyra."))
+                return "Kyra membatalkan menekan '$label'. Jangan ulangi tanpa izinnya."
             }
         }
 
         if (context != null) Capsule.show(context, "Langkah $step/$MAX_PHONE_STEPS · $action $label".trim())
-        onEvent(BrainEvent.Trace("HP · langkah $step: $action" + if (label.isNotBlank()) " "$label"" else ""))
+        onEvent(BrainEvent.Trace("HP · langkah $step: $action" + if (label.isNotBlank()) " '$label'" else ""))
         val ok = when (action) {
             "tap" -> node?.let { svc.tapNode(it) } ?: false
             "long_press" -> node?.let { svc.longPressNode(it) } ?: false
@@ -220,7 +220,7 @@ class BrainClient(private val http: OkHttpClient = McpClient.sharedHttp) {
             "back", "home", "recents" -> svc.global(action)
             "open_app" -> svc.openApp(args.optString("package"))
             "list_apps" -> return svc.installedApps(args.optString("query"))
-            else -> return "Aksi "$action" tidak dikenal."
+            else -> return "Aksi '$action' tidak dikenal."
         }
         delay(700)
         if (context != null) Capsule.update("Langkah $step selesai, melihat layar…")
