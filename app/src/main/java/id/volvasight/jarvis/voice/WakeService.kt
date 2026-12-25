@@ -14,9 +14,8 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
+import id.volvasight.jarvis.data.SettingsStore
 import id.volvasight.jarvis.ui.MainActivity
-import java.util.Locale
 
 /**
  * Fase 3: dengar terus kata bangun "jarvis" memakai SpeechRecognizer Android
@@ -26,7 +25,7 @@ import java.util.Locale
  */
 class WakeService : Service() {
     private var recognizer: SpeechRecognizer? = null
-    private var tts: TextToSpeech? = null
+    private var voice: VoiceEngine? = null
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var running = false
     @Volatile private var awaitingCommand = false
@@ -38,9 +37,7 @@ class WakeService : Service() {
         super.onCreate()
         createChannel()
         startForeground(NOTIF_ID, buildNotification())
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) tts?.language = Locale("id", "ID")
-        }
+        voice = VoiceEngine(this)
         running = true
         handler.post { listen() }
     }
@@ -58,8 +55,8 @@ class WakeService : Service() {
         handler.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
-        tts?.stop()
-        tts?.shutdown()
+        voice?.shutdown()
+        voice = null
         super.onDestroy()
     }
 
@@ -137,12 +134,12 @@ class WakeService : Service() {
     private fun speakThenListen(text: String) {
         speaking = true
         recognizer?.cancel()
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-wake")
+        voice?.speak(text, SettingsStore(this).load())
         // Mic dijeda selama Jarvis bicara agar tidak memicu dirinya.
         handler.postDelayed({
             speaking = false
             if (running) listen()
-        }, 1400)
+        }, 2600)
     }
 
     private fun createChannel() {
