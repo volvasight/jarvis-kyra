@@ -1,6 +1,7 @@
 package id.volvasight.jarvis.net
 
 import android.content.Context
+import id.volvasight.jarvis.data.BrainProfile
 import id.volvasight.jarvis.data.JarvisSettings
 import id.volvasight.jarvis.phone.Capsule
 import id.volvasight.jarvis.phone.JarvisAccessibilityService
@@ -37,7 +38,10 @@ sealed interface BrainEvent {
     data class MemoraStatus(val ok: Boolean, val note: String) : BrainEvent
 }
 
-class BrainException(message: String) : IOException(message)
+open class BrainException(message: String) : IOException(message)
+
+/** Kegagalan HTTP otak; [code] menentukan layak failover atau tidak. */
+class BrainHttpException(val code: Int, message: String) : BrainException(message)
 
 enum class AppApproval { SELALU, SEKALI, TOLAK }
 
@@ -68,9 +72,16 @@ class BrainClient(private val http: OkHttpClient = McpClient.sharedHttp) {
         phoneGuard: PhoneGuard? = null,
         isStopped: () -> Boolean = { false },
     ): String {
-        if (!settings.brainReady) {
-            throw BrainException("Otak belum diatur Kyra. Isi base URL + model di Pengaturan dulu ya.")
+        val brains = settings.activeBrains
+        if (brains.isEmpty()) {
+            throw BrainException(
+                "Otak belum diatur Kyra. Tambah profil otak (base URL + model) " +
+                    "dan nyalakan di Pengaturan dulu ya.",
+            )
         }
+        // Indeks otak yang sedang dipakai; naik saat failover, tidak turun
+        // lagi dalam satu putaran chat (total percobaan = profil aktif).
+        var brainIndex = 0
         val mcp = if (settings.memoraReady) McpClient(settings.memoraUrl, settings.memoraApiKey) else null
         var tools: List<McpTool> = emptyList()
         if (mcp != null) {
@@ -98,13 +109,19 @@ class BrainClient(private val http: OkHttpClient = McpClient.sharedHttp) {
         repeat(MAX_ROUNDS) {
             if (isStopped()) throw BrainException("Dihentikan Kyra.")
             val reply = try {
-                completions(settings, messages, if (useTools) tools else emptyList(), phoneReady)
-            } catch (e: BrainException) {
+                completionsFailover(
+                    brains, { brainIndex }, { brainIndex = it },
+                    messages, if (useTools) tools else emptyList(), phoneReady, onEvent,
+                )
+            } catch (e: BrainHttpException) {
                 // Model/endpoint menolak tools: coba sekali lagi tanpa tools, jujur ke Kyra.
-                if (useTools && e.message.orEmpty().contains("HTTP 400")) {
+                if (useTools && e.code == 400) {
                     useTools = false
                     onEvent(BrainEvent.Trace("Model menolak tool calling, lanjut tanpa Memora putaran ini."))
-                    completions(settings, messages, emptyList(), phoneReady = false)
+                    completionsFailover(
+                        brains, { brainIndex }, { brainIndex = it },
+                        messages, emptyList(), phoneReady = false, onEvent,
+                    )
                 } else throw e
             }
             val message = reply.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
@@ -261,14 +278,60 @@ class BrainClient(private val http: OkHttpClient = McpClient.sharedHttp) {
         }
     }
 
+    /**
+     * Coba otak aktif berurutan dari indeks sekarang. Gagal jaringan/timeout
+     * atau HTTP 401/403/429/5xx -> catat jejak (tanpa key) dan pindah otak
+     * berikutnya. Error lain (mis. 400/404) langsung dilempar: pindah otak
+     * tidak akan memperbaikinya.
+     */
+    private suspend fun completionsFailover(
+        brains: List<BrainProfile>,
+        getIndex: () -> Int,
+        setIndex: (Int) -> Unit,
+        messages: JSONArray,
+        tools: List<McpTool>,
+        phoneReady: Boolean,
+        onEvent: (BrainEvent) -> Unit,
+    ): JSONObject {
+        var lastError: Exception? = null
+        while (getIndex() < brains.size) {
+            val profile = brains[getIndex()]
+            try {
+                return completions(profile, messages, tools, phoneReady)
+            } catch (e: BrainHttpException) {
+                if (e.code !in FAILOVER_CODES && e.code < 500) throw e
+                lastError = e
+            } catch (e: IOException) {
+                // Timeout / jaringan putus / DNS: layak pindah otak.
+                lastError = e
+            }
+            val next = brains.getOrNull(getIndex() + 1)
+            onEvent(
+                BrainEvent.Trace(
+                    if (next != null) {
+                        "Otak ${profile.displayName} gagal (${lastError?.message}), " +
+                            "pindah ke ${next.displayName}."
+                    } else {
+                        "Otak ${profile.displayName} gagal (${lastError?.message}), " +
+                            "tidak ada otak cadangan lagi."
+                    },
+                ),
+            )
+            setIndex(getIndex() + 1)
+        }
+        throw BrainException(
+            "Semua otak aktif gagal Kyra. Terakhir: ${lastError?.message ?: "tidak diketahui"}",
+        )
+    }
+
     private suspend fun completions(
-        settings: JarvisSettings,
+        profile: BrainProfile,
         messages: JSONArray,
         tools: List<McpTool>,
         phoneReady: Boolean = false,
     ): JSONObject = withContext(Dispatchers.IO) {
         val payload = JSONObject()
-            .put("model", settings.model)
+            .put("model", profile.model)
             .put("messages", messages)
         if (tools.isNotEmpty() || phoneReady) {
             val arr = JSONArray()
@@ -278,21 +341,22 @@ class BrainClient(private val http: OkHttpClient = McpClient.sharedHttp) {
             payload.put("tool_choice", "auto")
         }
         val builder = Request.Builder()
-            .url(settings.baseUrl.trimEnd('/') + "/chat/completions")
+            .url(profile.baseUrl.trimEnd('/') + "/chat/completions")
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON_MEDIA))
-        if (settings.brainApiKey.isNotBlank()) {
-            builder.header("Authorization", "Bearer ${settings.brainApiKey}")
+        if (profile.apiKey.isNotBlank()) {
+            builder.header("Authorization", "Bearer ${profile.apiKey}")
         }
         http.newCall(builder.build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw BrainException(
+                throw BrainHttpException(
+                    response.code,
                     when (response.code) {
-                        401, 403 -> "Otak menolak API key (HTTP ${response.code}). Cek key di Pengaturan."
-                        404 -> "Endpoint/model tidak ketemu (HTTP 404). Cek base URL + nama model."
-                        429 -> "Kuota otak lagi habis/kena limit (HTTP 429). Tunggu sebentar ya Kyra."
-                        else -> "Otak HTTP ${response.code}: ${body.take(240)}"
+                        401, 403 -> "Otak ${profile.displayName} menolak API key (HTTP ${response.code})."
+                        404 -> "Endpoint/model ${profile.displayName} tidak ketemu (HTTP 404)."
+                        429 -> "Kuota otak ${profile.displayName} habis/kena limit (HTTP 429)."
+                        else -> "Otak ${profile.displayName} HTTP ${response.code}: ${body.take(240)}"
                     },
                 )
             }
@@ -302,12 +366,14 @@ class BrainClient(private val http: OkHttpClient = McpClient.sharedHttp) {
         }
     }
 
-    /** Tes koneksi otak: GET {base}/models. */
-    suspend fun testBrain(settings: JarvisSettings): String = withContext(Dispatchers.IO) {
-        if (settings.baseUrl.isBlank()) throw BrainException("Base URL masih kosong Kyra.")
-        val builder = Request.Builder().url(settings.baseUrl.trimEnd('/') + "/models").get()
-        if (settings.brainApiKey.isNotBlank()) {
-            builder.header("Authorization", "Bearer ${settings.brainApiKey}")
+    /** Tes koneksi satu profil otak: GET {base}/models. */
+    suspend fun testBrain(profile: BrainProfile): String = withContext(Dispatchers.IO) {
+        if (profile.baseUrl.isBlank()) {
+            throw BrainException("Base URL otak ${profile.displayName} masih kosong Kyra.")
+        }
+        val builder = Request.Builder().url(profile.baseUrl.trimEnd('/') + "/models").get()
+        if (profile.apiKey.isNotBlank()) {
+            builder.header("Authorization", "Bearer ${profile.apiKey}")
         }
         http.newCall(builder.build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
@@ -315,7 +381,9 @@ class BrainClient(private val http: OkHttpClient = McpClient.sharedHttp) {
                 throw BrainException("HTTP ${response.code}: ${body.take(200)}")
             }
             val count = runCatching { JSONObject(body).optJSONArray("data")?.length() ?: 0 }.getOrDefault(0)
-            if (count > 0) "Nyambung Kyra, $count model terlihat." else "Nyambung Kyra."
+            if (count > 0) {
+                "Otak ${profile.displayName} nyambung Kyra, $count model terlihat."
+            } else "Otak ${profile.displayName} nyambung Kyra."
         }
     }
 
@@ -333,6 +401,7 @@ class BrainClient(private val http: OkHttpClient = McpClient.sharedHttp) {
     private companion object {
         const val MAX_ROUNDS = 24
         const val MAX_PHONE_STEPS = 15
+        val FAILOVER_CODES = setOf(401, 403, 429)
         val JSON_MEDIA = "application/json".toMediaType()
     }
 }
