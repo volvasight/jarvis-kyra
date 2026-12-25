@@ -33,6 +33,11 @@ data class JarvisSettings(
     val voicePitch: Float = 1.0f,
     val orbStyle: Int = 1,
     val dengarTerus: Boolean = false,
+    /** Hanya tanggapi suara pemilik (verifikasi pembicara sherpa-onnx). Default mati. */
+    val hanyaSuaraSaya: Boolean = false,
+    /** Threshold cosine verifikasi suara; bawaan contoh resmi sherpa-onnx 0.6. */
+    val speakerThreshold: Float = 0.6f,
+    val micSelaluOn: Boolean = true,
     val officeBaseUrl: String = "https://musetalk-room.untolds.workers.dev",
     val officeName: String = "jarvis",
     val officeToken: String = "",
@@ -122,6 +127,9 @@ class SettingsStore(context: Context) {
         voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 1.0f),
         orbStyle = prefs.getInt(KEY_ORB_STYLE, 1),
         dengarTerus = prefs.getBoolean(KEY_DENGAR, false),
+        hanyaSuaraSaya = prefs.getBoolean(KEY_HANYA_SUARA, false),
+        speakerThreshold = prefs.getFloat(KEY_SPEAKER_THRESHOLD, 0.6f),
+        micSelaluOn = prefs.getBoolean(KEY_MIC_SELALU, true),
         officeBaseUrl = prefs.getString(KEY_OFFICE_URL, "https://musetalk-room.untolds.workers.dev")
             ?: "https://musetalk-room.untolds.workers.dev",
         officeName = prefs.getString(KEY_OFFICE_NAME, "jarvis") ?: "jarvis",
@@ -148,11 +156,39 @@ class SettingsStore(context: Context) {
             .putFloat(KEY_VOICE_PITCH, settings.voicePitch)
             .putInt(KEY_ORB_STYLE, settings.orbStyle)
             .putBoolean(KEY_DENGAR, settings.dengarTerus)
+            .putBoolean(KEY_HANYA_SUARA, settings.hanyaSuaraSaya)
+            .putFloat(KEY_SPEAKER_THRESHOLD, settings.speakerThreshold)
+            .putBoolean(KEY_MIC_SELALU, settings.micSelaluOn)
             .putString(KEY_OFFICE_URL, settings.officeBaseUrl.trim().trimEnd('/'))
             .putString(KEY_OFFICE_NAME, settings.officeName.trim().ifBlank { "jarvis" })
             .putString(KEY_OFFICE_TOKEN, officeToken)
             .putBoolean(KEY_PANTAU, settings.pantauGrup)
             .apply()
+    }
+
+    /**
+     * Embedding suara pemilik, terenkripsi AES/GCM Keystore (SecretCipher).
+     * Rekaman mentah tidak pernah disimpan. Format polos sebelum enkripsi:
+     * float dipisah koma.
+     */
+    fun saveOwnerEmbedding(embedding: FloatArray) {
+        val plain = embedding.joinToString(",")
+        prefs.edit().putString(KEY_OWNER_EMBEDDING, SecretCipher.encode(plain)).apply()
+    }
+
+    fun ownerEmbedding(): FloatArray? {
+        val plain = SecretCipher.decode(prefs.getString(KEY_OWNER_EMBEDDING, "") ?: "")
+        if (plain.isBlank()) return null
+        val values = plain.split(",").mapNotNull { it.toFloatOrNull() }
+        return if (values.isEmpty()) null else values.toFloatArray()
+    }
+
+    fun hasOwnerEmbedding(): Boolean =
+        (prefs.getString(KEY_OWNER_EMBEDDING, "") ?: "").isNotBlank()
+
+    fun clearOwnerEmbedding() {
+        prefs.edit().remove(KEY_OWNER_EMBEDDING)
+            .putBoolean(KEY_HANYA_SUARA, false).apply()
     }
 
     fun allowedApps(): Set<String> =
@@ -188,9 +224,13 @@ class SettingsStore(context: Context) {
         const val KEY_VOICE_PITCH = "voice_pitch"
         const val KEY_ORB_STYLE = "orb_style"
         const val KEY_DENGAR = "dengar_terus"
+        const val KEY_MIC_SELALU = "mic_selalu_on"
         const val KEY_OFFICE_URL = "office_url"
         const val KEY_OFFICE_NAME = "office_name"
         const val KEY_OFFICE_TOKEN = "office_token_enc"
         const val KEY_PANTAU = "pantau_grup"
+        const val KEY_HANYA_SUARA = "hanya_suara_saya"
+        const val KEY_SPEAKER_THRESHOLD = "speaker_threshold"
+        const val KEY_OWNER_EMBEDDING = "owner_embedding_enc"
     }
 }
