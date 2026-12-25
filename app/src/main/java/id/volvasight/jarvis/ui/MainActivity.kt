@@ -7,7 +7,6 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -51,6 +50,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -95,18 +96,19 @@ import id.volvasight.jarvis.net.RoomMessage
 import id.volvasight.jarvis.phone.Capsule
 import id.volvasight.jarvis.phone.HARD_BLOCKED_SUBSTRINGS
 import id.volvasight.jarvis.phone.JarvisAccessibilityService
+import id.volvasight.jarvis.voice.VoiceEngine
 import id.volvasight.jarvis.voice.WakeService
 import android.provider.Settings as AndroidSettings
 import android.net.Uri
 import kotlinx.coroutines.delay
-import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private val Cyan = Color(0xFF22D3EE)
-private val CyanSoft = Color(0xFF7EE7F9)
+// Aksen UI mengikuti gaya animasi pilihan Kyra (di-set di JarvisApp).
+private var Cyan by mutableStateOf(Color(0xFFFF8A00))
+private var CyanSoft by mutableStateOf(Color(0xFFFFC46B))
 private val Ink = Color(0xFFE6FBFF)
 private val Muted = Color(0xFF7D97A1)
 private val Panel = Color(0xFF10181C)
@@ -177,20 +179,15 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     var notice by remember { mutableStateOf<String?>(null) }
     val turns = remember { mutableStateListOf<ChatTurn>().apply { addAll(historyStore.load()) } }
     var sendJob by remember { mutableStateOf<Job?>(null) }
+    val orbStyle = OrbStyle.entries[(settings.orbStyle - 1).coerceIn(0, 2)]
+    Cyan = orbStyle.accent
+    CyanSoft = orbStyle.accentSoft
 
-    // --- TTS id-ID ---
-    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
-    DisposableEffect(Unit) {
-        val engine = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale("id", "ID")
-            }
-        }
-        tts = engine
-        onDispose { engine.stop(); engine.shutdown() }
-    }
+    // --- Suara: natural online (Edge neural) / bawaan HP, cewek-cowok ---
+    val voice = remember { VoiceEngine(context) }
+    DisposableEffect(Unit) { onDispose { voice.shutdown() } }
     fun speak(text: String) {
-        if (settings.ttsOn) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
+        if (settings.ttsOn) voice.speak(text, settings)
     }
 
     fun persist() = historyStore.save(turns.toList())
@@ -265,7 +262,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
         pendingApp?.deferred?.complete(AppApproval.TOLAK)
         pendingRisky?.deferred?.complete(false)
         scope.launch { Capsule.hide(context) }
-        tts?.stop()
+        voice.stop()
         state = JarvisState.SIAGA
         spokenText = "Berhenti Kyra."
     }
@@ -395,9 +392,13 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
             Box(Modifier.weight(1f)) {
                 when (tab) {
                     JarvisTab.NGOBROL -> NgobrolScreen(
-                        state = state, spokenText = spokenText,
+                        state = state, spokenText = spokenText, orbStyle = orbStyle,
                         onMic = { micTapped() }, onStop = { stopAll() },
                         onOpenChat = { tab = JarvisTab.CHAT },
+                        onOrbStyle = { style ->
+                            val updated = settings.copy(orbStyle = style.ordinal + 1)
+                            runCatching { settingsStore.save(updated); settings = settingsStore.load() }
+                        },
                     )
                     JarvisTab.CHAT -> ChatScreen(
                         turns = turns, busy = state == JarvisState.BERPIKIR,
@@ -570,39 +571,6 @@ private fun StatusHeader(settings: JarvisSettings, memoraOk: Boolean?) {
 }
 
 @Composable
-private fun ArcRing(state: JarvisState, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "ring")
-    val rotation by transition.animateFloat(
-        initialValue = 0f, targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            tween(if (state == JarvisState.BERPIKIR) 2600 else 7000, easing = LinearEasing),
-        ), label = "rotation",
-    )
-    val pulse by transition.animateFloat(
-        initialValue = 0.92f, targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "pulse",
-    )
-    Canvas(modifier.size(200.dp)) {
-        val stroke = 5.dp.toPx()
-        drawArc(
-            color = Cyan, startAngle = rotation, sweepAngle = 300f, useCenter = false,
-            topLeft = Offset(stroke, stroke),
-            size = Size(size.width - stroke * 2, size.height - stroke * 2),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        drawArc(
-            color = Color(0xFF155E6B), startAngle = -rotation, sweepAngle = 240f, useCenter = false,
-            topLeft = Offset(size.width * 0.14f, size.height * 0.14f),
-            size = Size(size.width * 0.72f, size.height * 0.72f),
-            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
-        )
-        val heart = size.minDimension * 0.16f * pulse
-        drawCircle(color = Color(0xFFA5F3FC), radius = heart, center = center)
-        drawCircle(color = Cyan.copy(alpha = 0.35f), radius = heart * 1.7f, center = center)
-    }
-}
-
-@Composable
 private fun Waveform(active: Boolean) {
     val transition = rememberInfiniteTransition(label = "wave")
     val phase by transition.animateFloat(
@@ -628,17 +596,39 @@ private fun Waveform(active: Boolean) {
 private fun NgobrolScreen(
     state: JarvisState,
     spokenText: String,
+    orbStyle: OrbStyle,
     onMic: () -> Unit,
     onStop: () -> Unit,
     onOpenChat: () -> Unit,
+    onOrbStyle: (OrbStyle) -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(28.dp))
-        ArcRing(state)
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(8.dp))
+        JarvisOrb(
+            style = orbStyle,
+            mood = when (state) {
+                JarvisState.SIAGA -> OrbMood.SIAGA
+                JarvisState.MENDENGARKAN -> OrbMood.MENDENGARKAN
+                JarvisState.BERPIKIR -> OrbMood.BERPIKIR
+            },
+            modifier = Modifier.size(272.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OrbStyle.entries.forEach { style ->
+                val selected = style == orbStyle
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) Panel else Color.Black)
+                        .border(1.dp, if (selected) style.accent else Line, RoundedCornerShape(999.dp))
+                        .clickable { onOrbStyle(style) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) { Text(style.label, color = if (selected) style.accentSoft else Muted, fontSize = 12.sp) }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         Text(state.label, color = CyanSoft, letterSpacing = 5.sp, fontSize = 12.sp)
         Spacer(Modifier.height(14.dp))
         Text(
@@ -843,6 +833,11 @@ private fun SettingsScreen(
     var officeUrl by remember(initial) { mutableStateOf(initial.officeBaseUrl) }
     var officeName by remember(initial) { mutableStateOf(initial.officeName) }
     var pantauGrup by remember(initial) { mutableStateOf(initial.pantauGrup) }
+    var voiceGender by remember(initial) { mutableStateOf(initial.voiceGender) }
+    var voiceEngine by remember(initial) { mutableStateOf(initial.voiceEngine) }
+    var voiceRate by remember(initial) { mutableStateOf(initial.voiceRate) }
+    var voicePitch by remember(initial) { mutableStateOf(initial.voicePitch) }
+    var orbStyle by remember(initial) { mutableStateOf(initial.orbStyle) }
     var testing by remember { mutableStateOf(false) }
 
     fun current() = initial.copy(
@@ -850,6 +845,8 @@ private fun SettingsScreen(
         memoraUrl = memoraUrl, memoraApiKey = memoraKey, ttsOn = ttsOn,
         dengarTerus = dengarTerus, officeBaseUrl = officeUrl, officeName = officeName,
         pantauGrup = pantauGrup,
+        voiceGender = voiceGender, voiceEngine = voiceEngine,
+        voiceRate = voiceRate, voicePitch = voicePitch, orbStyle = orbStyle,
     )
 
     Column(
@@ -964,6 +961,81 @@ private fun SettingsScreen(
                 colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
             )
         }
+        Spacer(Modifier.height(10.dp))
+        Text("Suara Jarvis", color = Ink)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("cewek" to "Cewek", "cowok" to "Cowok").forEach { (value, label) ->
+                val selected = voiceGender == value
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) Panel else Color.Black)
+                        .border(1.dp, if (selected) Cyan else Line, RoundedCornerShape(999.dp))
+                        .clickable { voiceGender = value }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) { Text(label, color = if (selected) CyanSoft else Muted, fontSize = 13.sp) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("online" to "Natural online", "bawaan" to "Bawaan HP").forEach { (value, label) ->
+                val selected = voiceEngine == value
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) Panel else Color.Black)
+                        .border(1.dp, if (selected) Cyan else Line, RoundedCornerShape(999.dp))
+                        .clickable { voiceEngine = value }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) { Text(label, color = if (selected) CyanSoft else Muted, fontSize = 13.sp) }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (voiceEngine == "online") {
+                "Suara neural Indonesia (Gadis/Ardi) yang luwes, bukan robot. " +
+                    "Jujur: teks yang dibacakan dikirim ke server Microsoft untuk disuarakan. " +
+                    "Kalau offline/gagal, otomatis pakai suara bawaan HP."
+            } else {
+                "Suara TTS bawaan HP, dipilihkan voice Indonesia terbaik yang ada. " +
+                    "Tidak ada teks yang keluar HP, tapi kualitasnya tergantung HP."
+            },
+            color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        val testVoice = remember { VoiceEngine(context) }
+        DisposableEffect(Unit) { onDispose { testVoice.shutdown() } }
+        if (testVoice.hasIndonesianVoice() == false) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "HP ini belum punya voice Bahasa Indonesia untuk TTS bawaan, " +
+                    "jadi suara bawaan bisa terdengar asing. Unduh voice Indonesia di pengaturan TTS Android.",
+                color = Danger, fontSize = 12.sp, lineHeight = 17.sp,
+            )
+            OutlinedButton(onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent("com.android.settings.TTS_SETTINGS")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }.onFailure { onNotice("Tidak bisa membuka pengaturan TTS Kyra.") }
+            }) { Text("Buka pengaturan TTS", color = CyanSoft) }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("Kecepatan suara: ${"%.2f".format(voiceRate)}x", color = Muted, fontSize = 12.sp)
+        Slider(
+            value = voiceRate, onValueChange = { voiceRate = it },
+            valueRange = 0.7f..1.3f,
+            colors = SliderDefaults.colors(thumbColor = Cyan, activeTrackColor = Cyan),
+        )
+        Text("Nada suara: ${"%.2f".format(voicePitch)}x", color = Muted, fontSize = 12.sp)
+        Slider(
+            value = voicePitch, onValueChange = { voicePitch = it },
+            valueRange = 0.7f..1.3f,
+            colors = SliderDefaults.colors(thumbColor = Cyan, activeTrackColor = Cyan),
+        )
+        OutlinedButton(onClick = {
+            scope.launch { runCatching { testVoice.testSpeak(current()) } }
+        }) { Text("Tes suara", color = CyanSoft) }
+        Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Dengar terus kata bangun", color = Ink)
@@ -978,6 +1050,25 @@ private fun SettingsScreen(
                 colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
             )
         }
+
+        SectionTitle("Animasi Jarvis")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OrbStyle.entries.forEach { style ->
+                val selected = orbStyle == style.ordinal + 1
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) Panel else Color.Black)
+                        .border(1.dp, if (selected) style.accent else Line, RoundedCornerShape(999.dp))
+                        .clickable { orbStyle = style.ordinal + 1 }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) { Text(style.label, color = if (selected) style.accentSoft else Muted, fontSize = 12.sp) }
+            }
+        }
+        Text(
+            "Animasi 3D di layar Ngobrol; warna aksen aplikasi mengikuti pilihan. " +
+                "Bisa juga diganti cepat dari chip di bawah animasinya.",
+            color = Muted, fontSize = 12.sp,
+        )
 
         SectionTitle("Kantor — grup Muse Talk")
         JarvisField("URL room", officeUrl, { officeUrl = it })
