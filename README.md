@@ -5,7 +5,7 @@ ingatannya **Memora** di laptop Kyra, tangannya bisa mengoperasikan HP,
 suaranya Bahasa Indonesia, dan dia anggota kantor **Muse Talk** — Paijo
 (manager) memberi tugas lewat grup, Jarvis mengerjakan lalu melapor balik.
 
-Versi 0.2.0: 4 fase + suara natural + animasi 3D (di bawah).
+Versi 0.2.1: 4 fase + suara natural + animasi 3D (di bawah).
 
 ## Fase 1 — Chat + otak + Memora
 
@@ -79,7 +79,11 @@ siaga/mendengarkan/berpikir.
 - Tangan perlu izin Accessibility manual dan bisa gagal di aplikasi yang
   layarnya tidak terbaca accessibility (game, canvas, FLAG_SECURE).
 - Pantau grup berjalan selama proses aplikasi hidup; bukan push notification.
-- APK debug (belum release signing).
+- Build rilis langsung (assembleRelease, minify mati). CI menghasilkan APK
+  unsigned; rilis ditandatangani di luar CI pakai kunci tetap Kyra
+  (`hidden_signing/`, tidak pernah masuk repo). Kunci itu jangan pernah
+  diganti — ganti kunci = APK bentrok, Kyra harus uninstall dan pengaturannya
+  hilang.
 - Suara natural online bergantung server Microsoft + internet; belum terbukti
   bunyi di HP Kyra sampai dites sendiri.
 
