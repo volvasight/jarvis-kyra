@@ -1809,7 +1809,6 @@ private fun UpdateSection(
     }
 }
 
-@Composable
 /**
  * Kategori Proaktif: baca notifikasi (allowlist + privasi keras),
  * briefing pagi, pengingat lokal, share-to-Jarvis. Perubahan toggle
