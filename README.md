@@ -5,7 +5,24 @@ ingatannya **Memora** di laptop Kyra, tangannya bisa mengoperasikan HP,
 suaranya Bahasa Indonesia, dan dia anggota kantor **Muse Talk** — Paijo
 (manager) memberi tugas lewat grup, Jarvis mengerjakan lalu melapor balik.
 
-Versi 0.4.3: navbar auto-hide di layar Ngobrol — header+tab bawah+baris mic sembunyi setelah ±3 detik tanpa sentuhan (fade/slide), tinggal Arc+status; sentuh layar/tap orb/swipe dari bawah memunculkan lagi, STOP kecil tetap tampil saat Jarvis bicara, bisa dimatikan di Pengaturan → Animasi Jarvis → "Sembunyikan navbar otomatis" (default on). Versi 0.4.2: STOP bicara berlapis — tombol ■ STOP besar di Ngobrol+Chat saat Jarvis ngomong, tap orb, perintah suara "stop/diam/berhenti/cukup" (barge-in, tidak diteruskan ke otak), gestur telapak terbuka. Versi 0.4.1: orb di tengah layar Ngobrol + teks lebih proporsional. Versi 0.4.0: 4 fase + suara natural + animasi 3D hidup + mata/gestur + mic selalu on + multi-otak failover + preset suara karakter (di bawah). Build rilis langsung, ditandatangani kunci tetap di luar repo.
+Versi 0.4.2: **update dari dalam aplikasi** langsung dari GitHub Releases
+`volvasight/jarvis-kyra` (tanpa Cloudflare, tanpa unduh browser): cek otomatis
+maks 1x/jam saat aplikasi dibuka + tombol **Cek update** di Pengaturan →
+Update, changelog dari body release, **Unduh & pasang** dengan progress bar +
+verifikasi sha256 (digest asset GitHub), installer Android dibuka lewat
+FileProvider — pemasangan tetap dikonfirmasi Kyra, tidak pernah otomatis.
+Repo masih private: isi **token GitHub fine-grained read-only** (Contents:
+Read-only, hanya repo jarvis-kyra) di Pengaturan → Update; token terenkripsi
+Keystore, dipakai sebagai Authorization untuk cek + unduh asset APK lewat API.
+Bila repo nanti publik, token boleh dikosongkan. Paijo: tulis
+`versionCode: N` di body release agar perbandingan versi persis; tanpa itu
+aplikasi membandingkan semver tag. Tab **Pengaturan** dirombak ala dev pro:
+daftar kategori berkelompok (Otak, Suara, Mata & Gestur, Mic & Verifikasi,
+Animasi, MCP, Kantor, Browser, Update, Tentang) dengan ikon, ringkasan
+status, pencarian pengaturan, dan sub-layar per kategori; semua kontrol lama
+tetap ada.
+
+Riwayat gabungan v0.4.0 (nomor lokal lama): navbar auto-hide di layar Ngobrol — header+tab bawah+baris mic sembunyi setelah ±3 detik tanpa sentuhan (fade/slide), tinggal Arc+status; sentuh layar/tap orb/swipe dari bawah memunculkan lagi, STOP kecil tetap tampil saat Jarvis bicara, bisa dimatikan di Pengaturan → Animasi Jarvis → "Sembunyikan navbar otomatis" (default on). Versi 0.4.2: STOP bicara berlapis — tombol ■ STOP besar di Ngobrol+Chat saat Jarvis ngomong, tap orb, perintah suara "stop/diam/berhenti/cukup" (barge-in, tidak diteruskan ke otak), gestur telapak terbuka. Versi 0.4.1: orb di tengah layar Ngobrol + teks lebih proporsional. Versi 0.4.0: 4 fase + suara natural + animasi 3D hidup + mata/gestur + mic selalu on + multi-otak failover + preset suara karakter (di bawah). Build rilis langsung, ditandatangani kunci tetap di luar repo.
 
 ## Fase 1 — Chat + otak + Memora
 
