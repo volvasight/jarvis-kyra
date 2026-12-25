@@ -57,6 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -118,6 +119,8 @@ import id.volvasight.jarvis.voice.MicCapture
 import id.volvasight.jarvis.voice.SpeakerVerifier
 import id.volvasight.jarvis.voice.VoiceEngine
 import id.volvasight.jarvis.voice.WakeService
+import id.volvasight.jarvis.update.UpdateInfo
+import id.volvasight.jarvis.update.UpdateManager
 import android.provider.Settings as AndroidSettings
 import android.net.Uri
 import kotlinx.coroutines.delay
@@ -256,6 +259,22 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     val roomMessages = remember { mutableStateListOf<RoomMessage>() }
     var roomStatus by remember { mutableStateOf("Belum dicek.") }
     var notice by remember { mutableStateOf<String?>(null) }
+    // Update in-app: cek otomatis maks 1x/jam saat aplikasi dibuka.
+    // Hanya memberi tahu; unduh+pasang tetap tap Kyra di Pengaturan → Update.
+    LaunchedEffect(Unit) {
+        val now = System.currentTimeMillis()
+        if (now - settings.lastUpdateCheckAt > 3_600_000L) {
+            settingsStore.saveLastUpdateCheckAt(now)
+            settings = settings.copy(lastUpdateCheckAt = now)
+            runCatching { UpdateManager.check(settings.updateGithubToken) }.onSuccess { info ->
+                val (currentName, currentCode) = UpdateManager.currentVersion(context)
+                if (info.isNewerThan(currentName, currentCode)) {
+                    notice = "Update Jarvis ${info.versionName} tersedia Kyra. " +
+                        "Buka Pengaturan → Update untuk unduh & pasang dari dalam aplikasi."
+                }
+            } // gagal cek otomatis: diam saja, jangan ganggu Kyra
+        }
+    }
     val turns = remember { mutableStateListOf<ChatTurn>().apply { addAll(historyStore.load()) } }
     var sendJob by remember { mutableStateOf<Job?>(null) }
     val orbStyle = OrbStyle.entries[(settings.orbStyle - 1).coerceIn(0, 2)]
@@ -1442,6 +1461,171 @@ private fun SkillCard(
     }
 }
 
+/** Kategori Pengaturan ala dev pro: ikon + judul + ringkasan status. */
+private enum class SettingCategory(val icon: String, val title: String, val subtitle: String) {
+    OTAK("🧠", "Otak", "Profil API key + failover otomatis"),
+    SUARA("🗣", "Suara", "Preset karakter + mesin suara"),
+    MATA("👁", "Mata & Gestur", "Kamera, gestur, OCR/QR, tangan"),
+    MIC("🎙", "Mic & Verifikasi", "Mic selalu on + hanya suara saya"),
+    ANIMASI("◎", "Animasi", "Arc/Orb/Inti + navbar auto-hide"),
+    MCP("🔌", "MCP", "Memora + server MCP lain"),
+    KANTOR("▦", "Kantor", "Grup Muse Talk + Tanya Paijo"),
+    BROWSER("🌐", "Browser", "Browser Jarvis terisolasi"),
+    UPDATE("⬆", "Update", "Cek, unduh & pasang dari aplikasi"),
+    TENTANG("ℹ", "Tentang", "Versi + kredit"),
+}
+
+/**
+ * Update dari dalam aplikasi langsung dari GitHub Releases
+ * volvasight/jarvis-kyra: cek release terbaru, changelog dari body release,
+ * unduh asset APK dengan progress + verifikasi sha256, buka installer
+ * Android. Repo private memakai token read-only opsional. Tidak pernah
+ * memasang tanpa tap Kyra.
+ */
+@Composable
+private fun UpdateSection(
+    githubToken: String,
+    onGithubToken: (String) -> Unit,
+    onNotice: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val (versionName, versionCode) = remember { UpdateManager.currentVersion(context) }
+    var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var available by remember { mutableStateOf<UpdateInfo?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    SectionTitle("Update aplikasi")
+    Text(
+        "Versi sekarang: Jarvis $versionName (kode $versionCode). " +
+            "Update dicek otomatis maks 1x/jam saat aplikasi dibuka, dan bisa " +
+            "dicek manual di sini dari GitHub Releases ${UpdateManager.REPO}. " +
+            "Unduh & pasang langsung dari aplikasi, " +
+            "tidak perlu browser. Pemasangan tetap kamu konfirmasi di installer Android.",
+        color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
+    )
+    Spacer(Modifier.height(10.dp))
+    JarvisField(
+        "Token GitHub (opsional, read-only)", githubToken, onGithubToken,
+        "fine-grained, Contents read-only untuk repo jarvis-kyra",
+        secret = true,
+    )
+    Text(
+        if (githubToken.isBlank()) {
+            "Repo masih private Kyra: isi token GitHub fine-grained read-only " +
+                "(Contents: Read-only, hanya repo jarvis-kyra) supaya cek + unduh " +
+                "update jalan. Token terenkripsi Keystore. Kalau repo nanti publik, " +
+                "kosongkan saja. Simpan pengaturan setelah mengisi."
+        } else {
+            "Token tersimpan terenkripsi Keystore, dipakai hanya untuk cek + unduh " +
+                "release Jarvis dari GitHub."
+        },
+        color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(
+        enabled = !checking && !downloading,
+        onClick = {
+            checking = true
+            status = "Mengecek update…"
+            scope.launch {
+                runCatching { UpdateManager.check(githubToken) }
+                    .onSuccess { info ->
+                        available = if (info.isNewerThan(versionName, versionCode)) info else null
+                        status = if (info.isNewerThan(versionName, versionCode)) {
+                            "Update tersedia: Jarvis ${info.versionName}."
+                        } else {
+                            "Sudah versi terbaru Kyra (GitHub: ${info.versionName})."
+                        }
+                    }
+                    .onFailure {
+                        available = null
+                        status = it.message ?: "Cek update gagal Kyra."
+                    }
+                checking = false
+            }
+        },
+    ) { Text(if (checking) "Mengecek…" else "Cek update", color = CyanSoft) }
+    status?.let {
+        Spacer(Modifier.height(8.dp))
+        Text(it, color = CyanSoft, fontSize = 13.sp, lineHeight = 18.sp)
+    }
+    available?.let { info ->
+        Spacer(Modifier.height(10.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .background(Panel)
+                .border(1.dp, Cyan, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+        ) {
+            Text(
+                "Jarvis ${info.versionName}",
+                color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            )
+            if (info.changelog.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(info.changelog, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+            }
+            if (downloading) {
+                Spacer(Modifier.height(10.dp))
+                if (progress >= 0f) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Cyan, trackColor = Line,
+                    )
+                    Text(
+                        "Mengunduh… ${(progress * 100).toInt()}%",
+                        color = Muted, fontSize = 12.sp,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Cyan, trackColor = Line,
+                    )
+                    Text("Mengunduh…", color = Muted, fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                enabled = !downloading,
+                onClick = {
+                    if (!UpdateManager.canInstall(context)) {
+                        status = "Izinkan dulu Jarvis memasang aplikasi Kyra, " +
+                            "lalu kembali dan ketuk Unduh & pasang lagi."
+                        runCatching {
+                            context.startActivity(UpdateManager.installPermissionIntent(context))
+                        }.onFailure { onNotice("Tidak bisa membuka izin install Kyra.") }
+                        return@Button
+                    }
+                    downloading = true
+                    progress = 0f
+                    scope.launch {
+                        runCatching {
+                            UpdateManager.download(context, info, githubToken) { progress = it }
+                        }.onSuccess { apk ->
+                            status = "Unduhan selesai + terverifikasi. Membuka installer…"
+                            runCatching {
+                                context.startActivity(UpdateManager.installIntent(context, apk))
+                            }.onFailure {
+                                status = "Installer tidak bisa dibuka Kyra: ${it.message}"
+                            }
+                        }.onFailure {
+                            status = it.message ?: "Unduh update gagal Kyra."
+                        }
+                        downloading = false
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Cyan, contentColor = Color(0xFF04222B),
+                ),
+            ) { Text("Unduh & pasang", fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
 @Composable
 private fun SettingsScreen(
     initial: JarvisSettings,
@@ -1475,6 +1659,9 @@ private fun SettingsScreen(
     var voicePitch by remember(initial) { mutableStateOf(initial.voicePitch) }
     var orbStyle by remember(initial) { mutableStateOf(initial.orbStyle) }
     var hanyaSuaraSaya by remember(initial) { mutableStateOf(initial.hanyaSuaraSaya) }
+    var updateToken by remember(initial) { mutableStateOf(initial.updateGithubToken) }
+    var category by remember { mutableStateOf<SettingCategory?>(null) }
+    var settingQuery by remember { mutableStateOf("") }
     var speakerThreshold by remember(initial) { mutableStateOf(initial.speakerThreshold) }
     var testing by remember { mutableStateOf(false) }
 
@@ -1490,12 +1677,105 @@ private fun SettingsScreen(
         voiceGender = voiceGender, voiceEngine = voiceEngine,
         voiceRate = voiceRate, voicePitch = voicePitch, orbStyle = orbStyle,
         hanyaSuaraSaya = hanyaSuaraSaya, speakerThreshold = speakerThreshold,
+        updateGithubToken = updateToken,
         )
     }
 
+    val activeBrainCount = brains.count { it.ready }
+    val activeMcpCount = mcpServers.count { it.ready }
+    val memoraSummary = if (mcpServers.firstOrNull { it.isMemora }?.ready == true) {
+        "Memora tersambung"
+    } else "Memora belum diatur"
+    val (appVersionName, _) = remember { UpdateManager.currentVersion(context) }
+    val categories = listOf(
+        SettingCategory.OTAK to ("$activeBrainCount otak aktif" to "otak api key model failover opencode nvidia 9router openrouter Muse spark"),
+        SettingCategory.SUARA to (voicePreset.label to "suara tts preset jarvis friday ultron lembut seksi gadis ardi"),
+        SettingCategory.MATA to ("Gestur + OCR/QR + tangan" to "mata kamera gestur ocr qr tangan accessibility capsule"),
+        SettingCategory.MIC to (
+            (if (hanyaSuaraSaya) "Hanya suara saya" else "Mic " + if (micSelaluOn) "selalu on" else "manual") to
+                "mic dengar terus kata bangun verifikasi suara kenali suaraku threshold"),
+        SettingCategory.ANIMASI to (OrbStyle.entries[(orbStyle - 1).coerceIn(0, 2)].label to "animasi arc orb inti partikel navbar auto hide"),
+        SettingCategory.MCP to ("$activeMcpCount server · $memoraSummary" to "mcp memora server tool izin"),
+        SettingCategory.KANTOR to ((if (pantauGrup) "Pantau grup aktif" else "Grup Muse Talk") to "kantor grup muse talk paijo token"),
+        SettingCategory.BROWSER to ("WebView terisolasi" to "browser webview cookie hapus data"),
+        SettingCategory.UPDATE to ("Versi $appVersionName" to "update versi unduh pasang apk github releases token"),
+        SettingCategory.TENTANG to ("Jarvis $appVersionName" to "tentang versi kredit riwayat hapus"),
+    )
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
     ) {
+        if (category == null) {
+            Spacer(Modifier.height(18.dp))
+            Text("Pengaturan", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "Semua kendali Jarvis, berkelompok rapi. Ketuk kategori untuk membuka.",
+                color = Muted, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = settingQuery,
+                onValueChange = { settingQuery = it },
+                label = { Text("Cari pengaturan", color = Muted) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Ink, unfocusedTextColor = Ink,
+                    focusedBorderColor = Cyan, unfocusedBorderColor = Line,
+                    cursorColor = Cyan,
+                ),
+            )
+            Spacer(Modifier.height(14.dp))
+            val q = settingQuery.trim().lowercase()
+            val shown = categories.filter { (cat, pair) ->
+                q.isBlank() || cat.title.lowercase().contains(q) || pair.second.contains(q)
+            }
+            if (shown.isEmpty()) {
+                Text("Tidak ada kategori cocok dengan \"$settingQuery\" Kyra.", color = Muted, fontSize = 13.sp)
+            }
+            shown.forEach { (cat, pair) ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                        .background(Panel)
+                        .border(1.dp, Line, RoundedCornerShape(18.dp))
+                        .clickable { category = cat }
+                        .padding(horizontal = 16.dp, vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
+                            .background(Color.Black)
+                            .border(1.dp, Cyan, RoundedCornerShape(13.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) { Text(cat.icon, color = CyanSoft, fontSize = 19.sp) }
+                    Spacer(Modifier.size(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(cat.title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(cat.subtitle, color = Muted, fontSize = 12.sp)
+                    }
+                    Text(pair.first, color = CyanSoft, fontSize = 12.sp)
+                    Spacer(Modifier.size(8.dp))
+                    Text("›", color = Muted, fontSize = 20.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        } else {
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp)).background(Panel)
+                        .border(1.dp, Line, RoundedCornerShape(999.dp))
+                        .clickable { category = null }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) { Text("‹ Kembali", color = CyanSoft, fontSize = 13.sp) }
+                Spacer(Modifier.size(12.dp))
+                Column {
+                    Text(category!!.title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(category!!.subtitle, color = Muted, fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        if (category == SettingCategory.OTAK) {
         SectionTitle("Otak — banyak profil, failover otomatis")
         Text(
             "Simpan banyak otak (OpenCode, NVIDIA, 9router, OpenRouter, Custom, …). " +
@@ -1620,6 +1900,8 @@ private fun SettingsScreen(
             color = Muted, fontSize = 12.sp,
         )
 
+        }
+        if (category == SettingCategory.MCP) {
         SectionTitle("MCP — Memora + server lain")
         Text(
             "Tambah server MCP lain selain Memora (Streamable HTTP). Tool semua server aktif " +
@@ -1759,6 +2041,15 @@ private fun SettingsScreen(
             }) { Text("+ Tambah Memora", color = CyanSoft) }
         }
 
+        }
+        if (category == SettingCategory.MATA) {
+        SectionTitle("Mata & Gestur")
+        Text(
+            "Kamera, gestur tangan (telapak=STOP, jempol=setuju/tolak, kepal=mute), " +
+                "baca teks OCR dan scan QR ada di tab Mata. Kamera hanya nyala saat " +
+                "tab Mata aktif, frame tidak disimpan/dikirim.",
+            color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
+        )
         SectionTitle("Tangan — operasikan HP")
         Text(
             if (JarvisAccessibilityService.running) {
@@ -1803,6 +2094,8 @@ private fun SettingsScreen(
             Text("Reset izin aplikasi", color = CyanSoft)
         }
 
+        }
+        if (category == SettingCategory.SUARA) {
         SectionTitle("Suara")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -1917,7 +2210,9 @@ private fun SettingsScreen(
         OutlinedButton(onClick = {
             scope.launch { runCatching { testVoice.testSpeak(current()) } }
         }) { Text("Tes suara ${voicePreset.label}", color = CyanSoft) }
-        Spacer(Modifier.height(12.dp))
+        }
+        if (category == SettingCategory.MIC) {
+        SectionTitle("Mic & kata bangun")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Dengar terus kata bangun", color = Ink)
@@ -1959,6 +2254,8 @@ private fun SettingsScreen(
             onNotice = onNotice,
         )
 
+        }
+        if (category == SettingCategory.ANIMASI) {
         SectionTitle("Animasi Jarvis")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OrbStyle.entries.forEach { style ->
@@ -1993,6 +2290,8 @@ private fun SettingsScreen(
             )
         }
 
+        }
+        if (category == SettingCategory.KANTOR) {
         SectionTitle("Kantor — grup Muse Talk")
         JarvisField("URL room", officeUrl, { officeUrl = it })
         JarvisField("Nama agen di grup", officeName, { officeName = it }, "jarvis")
@@ -2033,6 +2332,33 @@ private fun SettingsScreen(
             )
         }
 
+        }
+        if (category == SettingCategory.BROWSER) {
+        SectionTitle("Browser Jarvis")
+        Text(
+            "Browser sendiri ala ego-lite di tab Browser: WebView terisolasi " +
+                "(cookie/cache terpisah, Chrome Kyra tidak tersentuh). Jarvis bisa " +
+                "membuka halaman, membaca snapshot, klik, dan mengisi form; aksi " +
+                "kirim/bayar/hapus/login wajib kartu izin, password tidak pernah diisi.",
+            color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = {
+            runCatching {
+                android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                android.webkit.WebStorage.getInstance().deleteAllData()
+            }.onSuccess { onNotice("Data browser Jarvis dibersihkan Kyra (cookie + storage).") }
+                .onFailure { onNotice("Gagal membersihkan data browser Kyra.") }
+        }) { Text("Hapus data browser Jarvis", color = Danger) }
+        }
+        if (category == SettingCategory.UPDATE) {
+        UpdateSection(
+            githubToken = updateToken,
+            onGithubToken = { updateToken = it },
+            onNotice = onNotice,
+        )
+        }
+
         Spacer(Modifier.height(24.dp))
         Button(
             onClick = {
@@ -2053,13 +2379,15 @@ private fun SettingsScreen(
             Text("Hapus riwayat chat", color = Danger)
         }
 
+        if (category == SettingCategory.TENTANG) {
         SectionTitle("Tentang")
         Text(
-            "Jarvis 0.3.0 — asisten pribadi Kyra. Otak 9router/API key, ingatan Memora, " +
+            "Jarvis $appVersionName — asisten pribadi Kyra. Otak multi-profil failover, ingatan Memora, " +
                 "tangan accessibility dengan rem, suara, dan kantor Muse Talk.\n" +
                 "Pola: Maid Native (MIT) untuk MCP + Keystore, ClosePaw (Apache-2.0) untuk capsule + rem aplikasi.",
             color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
         )
+        }
         Spacer(Modifier.height(32.dp))
     }
 }
