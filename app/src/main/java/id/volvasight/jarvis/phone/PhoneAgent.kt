@@ -149,10 +149,11 @@ class JarvisAccessibilityService : AccessibilityService() {
     fun tapNode(n: ScreenNode): Boolean {
         var cur: AccessibilityNodeInfo? = n.node
         repeat(4) {
-            if (cur?.isClickable == true &&
-                cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val c = cur
+            if (c != null && c.isClickable &&
+                c.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             ) return true
-            cur = cur?.parent
+            cur = c?.parent
         }
         return tapAt(n.bounds.centerX().toFloat(), n.bounds.centerY().toFloat())
     }
@@ -186,8 +187,9 @@ class JarvisAccessibilityService : AccessibilityService() {
         else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         var cur: AccessibilityNodeInfo? = n.node
         repeat(4) {
-            if (cur?.isScrollable == true && cur.performAction(action)) return true
-            cur = cur?.parent
+            val c = cur
+            if (c != null && c.isScrollable && c.performAction(action)) return true
+            cur = c?.parent
         }
         val cx = n.bounds.centerX().toFloat()
         val top = n.bounds.top.toFloat() + n.bounds.height() * 0.25f
@@ -204,15 +206,16 @@ class JarvisAccessibilityService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    fun global(action: String): Boolean = performGlobalAction(
-        when (action) {
+    fun global(action: String): Boolean {
+        val globalAction = when (action) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
             "recents" -> GLOBAL_ACTION_RECENTS
             "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
             else -> return false
-        },
-    )
+        }
+        return performGlobalAction(globalAction)
+    }
 
     /** Buka aplikasi dari package name. */
     fun openApp(pkg: String): Boolean {
