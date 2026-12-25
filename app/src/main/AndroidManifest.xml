@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- Update dari dalam aplikasi: Kyra tetap konfirmasi di installer sistem. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Proaktif: agenda briefing pagi (opsional, diminta di Pengaturan)
+         + jadwalkan ulang pengingat/briefing setelah HP restart. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
@@ -32,6 +36,12 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Share-to-Jarvis: teks/link dari aplikasi lain masuk chat. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
         <provider
@@ -59,5 +69,23 @@
             android:name=".voice.WakeService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- Baca notifikasi proaktif: izin listener dinyalakan Kyra manual
+             di Pengaturan sistem; allowlist + saringan OTP/banking di app. -->
+        <service
+            android:name=".proactive.JarvisNotificationListener"
+            android:label="Baca notifikasi Jarvis"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <receiver
+            android:name=".proactive.ProactiveReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
