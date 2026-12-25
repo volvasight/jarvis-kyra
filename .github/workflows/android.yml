@@ -28,6 +28,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Make gradlew executable
         run: chmod +x gradlew
+      - name: Unduh model verifikasi suara (rilis resmi sherpa-onnx)
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL -o app/src/main/assets/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx
+          echo "f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498  app/src/main/assets/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx" | sha256sum -c -
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest
       - name: Build release APK (unsigned, ditandatangani di luar CI)
