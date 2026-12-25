@@ -10,7 +10,7 @@ android {
         applicationId = "id.volvasight.jarvis"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
+        versionCode = 12
         versionName = "0.4.0"
         ndk { abiFilters += "arm64-v8a" }
     }
