@@ -5,6 +5,20 @@ ingatannya **Memora** di laptop Kyra, tangannya bisa mengoperasikan HP,
 suaranya Bahasa Indonesia, dan dia anggota kantor **Muse Talk** — Paijo
 (manager) memberi tugas lewat grup, Jarvis mengerjakan lalu melapor balik.
 
+Versi 0.4.3: **mode ngobrol ala voice call** — mic loop mulus
+dengar → berpikir → bicara → dengar lagi (restart 250 ms), **barge-in**:
+Kyra bicara menyela saat Jarvis bicara menghentikan TTS (AudioRecord
+VOICE_COMMUNICATION + AcousticEchoCanceler + ambang keras berkelanjutan
+400 ms, 800 ms pertama diabaikan agar gema sendiri tidak memotong).
+Layar Ngobrol punya **mode panggilan** persis voice call: tombol
+Mulai panggilan, selama panggilan durasi + status tampil, tombol
+mute/speaker (AudioManager MODE_IN_COMMUNICATION + speakerphone)/
+akhiri panggilan; di luar panggilan mic selalu-on seperti biasa.
+Templat otak **NVIDIA** terisi endpoint resmi
+`https://integrate.api.nvidia.com/v1` + model
+`meta/llama-3.3-70b-instruct`, tinggal tempel API key `nvapi-...` dari
+build.nvidia.com (terenkripsi Keystore).
+
 Versi 0.4.2: **update dari dalam aplikasi** langsung dari GitHub Releases
 `volvasight/jarvis-kyra` (tanpa Cloudflare, tanpa unduh browser): cek otomatis
 maks 1x/jam saat aplikasi dibuka + tombol **Cek update** di Pengaturan →
