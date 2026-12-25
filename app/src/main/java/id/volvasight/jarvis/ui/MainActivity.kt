@@ -99,6 +99,7 @@ import androidx.core.content.ContextCompat
 import id.volvasight.jarvis.data.BrainPreset
 import id.volvasight.jarvis.data.BrainProfile
 import id.volvasight.jarvis.data.VoicePreset
+import id.volvasight.jarvis.data.EDGE_VOICE_LIBRARY
 import id.volvasight.jarvis.data.HistoryStore
 import id.volvasight.jarvis.data.JarvisSettings
 import id.volvasight.jarvis.data.McpServer
@@ -118,6 +119,12 @@ import id.volvasight.jarvis.net.McpRisk
 import id.volvasight.jarvis.phone.Capsule
 import id.volvasight.jarvis.phone.HARD_BLOCKED_SUBSTRINGS
 import id.volvasight.jarvis.phone.JarvisAccessibilityService
+import id.volvasight.jarvis.phone.isHardBlocked
+import id.volvasight.jarvis.proactive.ProactiveBus
+import id.volvasight.jarvis.proactive.ProactiveLogic
+import id.volvasight.jarvis.proactive.ProactiveScheduler
+import id.volvasight.jarvis.proactive.ProactiveStore
+import id.volvasight.jarvis.proactive.Reminder
 import id.volvasight.jarvis.voice.BargeInMonitor
 import id.volvasight.jarvis.voice.MicCapture
 import id.volvasight.jarvis.voice.SpeakerVerifier
@@ -144,7 +151,7 @@ private val Panel = Color(0xFF10181C)
 private val Line = Color(0xFF1D2B31)
 internal val Danger = Color(0xFFFCA5A5)
 
-enum class JarvisTab(val label: String) { NGOBROL("Ngobrol"), MATA("Mata"), CHAT("Chat"), BROWSER("Browser"), KANTOR("Kantor"), SKILL("Skill"), ATUR("Pengaturan") }
+enum class JarvisTab(val label: String) { NGOBROL("Ngobrol"), MATA("Mata"), CHAT("Chat"), BROWSER("Browser"), CODING("Coding"), KANTOR("Kantor"), SKILL("Skill"), ATUR("Pengaturan") }
 enum class JarvisState(val label: String) {
     SIAGA("SIAGA"), MENDENGARKAN("MENDENGARKAN"), BERPIKIR("BERPIKIR"),
 }
@@ -205,29 +212,50 @@ class MainActivity : ComponentActivity() {
     companion object { const val EXTRA_VOICE_COMMAND = "voice_command" }
 
     private val voiceCommand = mutableStateOf<String?>(null)
+    private val sharedText = mutableStateOf<String?>(null)
+
+    private fun extractShare(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        return listOf(subject, text).filter { it.isNotBlank() }
+            .joinToString("\n").ifBlank { null }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.getStringExtra(EXTRA_VOICE_COMMAND)?.let { voiceCommand.value = it }
+        extractShare(intent)?.let { sharedText.value = it }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         voiceCommand.value = intent?.getStringExtra(EXTRA_VOICE_COMMAND)
+        sharedText.value = extractShare(intent)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Cyan, background = Color.Black, surface = Panel,
                     onBackground = Ink, onSurface = Ink,
                 ),
-            ) { JarvisApp(voiceCommand.value) { voiceCommand.value = null } }
+            ) {
+                JarvisApp(
+                    voiceCommand.value, { voiceCommand.value = null },
+                    sharedText.value, { sharedText.value = null },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
+private fun JarvisApp(
+    voiceCommand: String?,
+    onVoiceConsumed: () -> Unit,
+    sharedText: String? = null,
+    onShareConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settingsStore = remember { SettingsStore(context) }
@@ -482,6 +510,27 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
         spokenText = "Berhenti Kyra."
     }
 
+    // Share-to-Jarvis: teks/link yang Kyra bagikan masuk chat sebagai pesan.
+    LaunchedEffect(sharedText) {
+        val shared = sharedText?.trim().orEmpty()
+        if (shared.isNotBlank()) {
+            onShareConsumed()
+            tab = JarvisTab.CHAT
+            send(shared)
+        }
+    }
+    // Proaktif: jadwalkan ulang pengingat/briefing + dengarkan pengumuman
+    // (notifikasi penting/pengingat/briefing) untuk dibacakan saat app hidup.
+    LaunchedEffect(Unit) { runCatching { ProactiveScheduler.rescheduleAll(context) } }
+    LaunchedEffect(Unit) {
+        ProactiveBus.announcements.collect { text ->
+            turns.add(ChatTurn("trace", text))
+            spokenText = text
+            persist()
+            speak(text)
+        }
+    }
+
     // --- SpeechRecognizer id-ID ---
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     val micCapture = remember { MicCapture() }
@@ -713,7 +762,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                         onClick = { tab = item; pokeChrome() },
                         icon = { Text(when (item) {
                             JarvisTab.NGOBROL -> "◎"; JarvisTab.MATA -> "◉"; JarvisTab.CHAT -> "☰"
-                            JarvisTab.BROWSER -> "🌐"; JarvisTab.KANTOR -> "▦"; JarvisTab.SKILL -> "✦"; JarvisTab.ATUR -> "⚙"
+                            JarvisTab.BROWSER -> "🌐"; JarvisTab.CODING -> "</>"; JarvisTab.KANTOR -> "▦"; JarvisTab.SKILL -> "✦"; JarvisTab.ATUR -> "⚙"
                         }, color = if (tab == item) Cyan else Muted) },
                         label = { Text(item.label, fontSize = 12.sp) },
                         colors = NavigationBarItemDefaults.colors(
@@ -815,6 +864,20 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                         accent = Cyan, accentSoft = CyanSoft,
                         onStop = { stopAll() },
                     )
+                    JarvisTab.CODING -> CodingScreen(
+                        accent = Cyan, accentSoft = CyanSoft,
+                        settings = settings,
+                        onSaveSettings = { updated ->
+                            try {
+                                settingsStore.save(updated)
+                                settings = settingsStore.load()
+                                notice = "Token coding tersimpan terenkripsi Kyra."
+                            } catch (e: SecretCipher.Unavailable) {
+                                notice = e.message
+                            }
+                        },
+                        onNotice = { notice = it },
+                    )
                     JarvisTab.KANTOR -> KantorScreen(
                         settings = settings, messages = roomMessages, status = roomStatus,
                         onJoined = { token ->
@@ -851,6 +914,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                             try {
                                 settingsStore.save(updated)
                                 settings = settingsStore.load()
+                                runCatching { ProactiveScheduler.rescheduleAll(context) }
                                 notice = "Pengaturan tersimpan Kyra."
                             } catch (e: SecretCipher.Unavailable) {
                                 notice = e.message
@@ -1575,6 +1639,7 @@ private enum class SettingCategory(val icon: String, val title: String, val subt
     MCP("🔌", "MCP", "Memora + server MCP lain"),
     KANTOR("▦", "Kantor", "Grup Muse Talk + Tanya Paijo"),
     BROWSER("🌐", "Browser", "Browser Jarvis terisolasi"),
+    PROAKTIF("🔔", "Proaktif", "Notifikasi, briefing pagi, pengingat"),
     UPDATE("⬆", "Update", "Cek, unduh & pasang dari aplikasi"),
     TENTANG("ℹ", "Tentang", "Versi + kredit"),
 }
@@ -1606,6 +1671,9 @@ private fun UpdateSection(
         "Versi sekarang: Jarvis $versionName (kode $versionCode). " +
             "Update dicek otomatis maks 1x/jam saat aplikasi dibuka, dan bisa " +
             "dicek manual di sini dari GitHub Releases ${UpdateManager.REPO}. " +
+            "Mulai v0.4.4 update memakai patch kecil bila tersedia untuk " +
+            "versimu (gagal = otomatis unduh full); naik dari v0.4.2 ke " +
+            "v0.4.4 sekali ini tetap full karena v0.4.2 belum kenal patch. " +
             "Unduh & pasang langsung dari aplikasi, " +
             "tidak perlu browser. Pemasangan tetap kamu konfirmasi di installer Android.",
         color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
@@ -1664,6 +1732,17 @@ private fun UpdateSection(
                 .border(1.dp, Cyan, RoundedCornerShape(16.dp))
                 .padding(14.dp),
         ) {
+            val patch = info.patchFor(versionCode)
+            Text(
+                if (patch != null) {
+                    "Update patch: ${patch.size / 1_000_000} MB " +
+                        "(full ${info.apkSize / 1_000_000} MB)"
+                } else if (info.apkSize > 0) {
+                    "Update full: ${info.apkSize / 1_000_000} MB " +
+                        "(belum ada patch untuk versi $versionCode)"
+                } else "",
+                color = CyanSoft, fontSize = 13.sp,
+            )
             Text(
                 "Jarvis ${info.versionName}",
                 color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold,
@@ -1708,7 +1787,7 @@ private fun UpdateSection(
                     progress = 0f
                     scope.launch {
                         runCatching {
-                            UpdateManager.download(context, info, githubToken) { progress = it }
+                            UpdateManager.download(context, info, githubToken, { progress = it }, { status = it })
                         }.onSuccess { apk ->
                             status = "Unduhan selesai + terverifikasi. Membuka installer…"
                             runCatching {
@@ -1728,6 +1807,222 @@ private fun UpdateSection(
             ) { Text("Unduh & pasang", fontWeight = FontWeight.Bold) }
         }
     }
+}
+
+@Composable
+/**
+ * Kategori Proaktif: baca notifikasi (allowlist + privasi keras),
+ * briefing pagi, pengingat lokal, share-to-Jarvis. Perubahan toggle
+ * tersimpan lewat tombol Simpan pengaturan seperti kategori lain.
+ */
+@Composable
+private fun ProactiveSection(
+    settings: JarvisSettings,
+    onChange: (JarvisSettings) -> Unit,
+    onNotice: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val store = remember { ProactiveStore(context) }
+    var reminders by remember { mutableStateOf(store.reminders().filter { !it.done }) }
+    var notifCount by remember { mutableStateOf(store.notifs().size) }
+    var appQuery by remember { mutableStateOf("") }
+    var reminderText by remember { mutableStateOf("") }
+    var reminderMinutes by remember { mutableStateOf("60") }
+    val calendarPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onNotice(
+            if (granted) "Izin kalender diberikan Kyra, briefing bisa baca agenda."
+            else "Izin kalender ditolak Kyra, briefing tanpa agenda.",
+        )
+    }
+    // Listener aktif di sistem? (izin terpisah dari toggle app)
+    val listenerAktif = remember {
+        val enabled = AndroidSettings.Secure.getString(
+            context.contentResolver, "enabled_notification_listeners",
+        ).orEmpty()
+        context.packageName in enabled
+    }
+    val launchableApps = remember {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        context.packageManager.queryIntentActivities(intent, 0)
+            .map { it.activityInfo.packageName to it.loadLabel(context.packageManager).toString() }
+            .distinctBy { it.first }
+            .filter { it.first != context.packageName && !isHardBlocked(it.first) }
+            .sortedBy { it.second.lowercase() }
+    }
+
+    SectionTitle("Proaktif — notifikasi, briefing, pengingat")
+    Text(
+        "Default mati. Jarvis hanya membaca notifikasi aplikasi yang kamu " +
+            "izinkan di allowlist; banking/e-wallet/authenticator tidak pernah " +
+            "dibaca, OTP/kode verifikasi tidak disimpan/dibacakan. Isi " +
+            "notifikasi tersimpan lokal (maks 100, 7 hari) dan hanya dikirim " +
+            "ke otak bila kamu minta dirangkum. Share teks/link dari aplikasi " +
+            "lain ke Jarvis juga bisa: masuk sebagai pesan chat.",
+        color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+    )
+    Spacer(Modifier.height(10.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Baca notifikasi", color = Ink)
+            Text(
+                if (listenerAktif) "Izin listener sistem: aktif."
+                else "Izin listener sistem: belum aktif, nyalakan dulu di bawah.",
+                color = Muted, fontSize = 12.sp,
+            )
+        }
+        Switch(
+            checked = settings.notifBacaOn,
+            onCheckedChange = { onChange(settings.copy(notifBacaOn = it)) },
+            colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+        )
+    }
+    OutlinedButton(onClick = {
+        runCatching {
+            context.startActivity(
+                Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure { onNotice("Tidak bisa membuka pengaturan listener Kyra.") }
+    }) { Text("Buka izin baca notifikasi sistem", color = CyanSoft, fontSize = 12.sp) }
+    Spacer(Modifier.height(8.dp))
+    Text(
+        "Allowlist aplikasi (${settings.notifAllowlist.size} dipilih). " +
+            "Banking/e-wallet tidak ditampilkan karena terlarang keras.",
+        color = Muted, fontSize = 12.sp,
+    )
+    JarvisField("Cari aplikasi", appQuery, { appQuery = it }, "nama aplikasi")
+    launchableApps
+        .filter { appQuery.isBlank() || it.second.contains(appQuery, ignoreCase = true) }
+        .take(40)
+        .forEach { (pkg, label) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(label, color = Ink, fontSize = 14.sp)
+                    Text(pkg, color = Muted, fontSize = 11.sp)
+                }
+                Switch(
+                    checked = pkg in settings.notifAllowlist,
+                    onCheckedChange = { on ->
+                        onChange(
+                            settings.copy(
+                                notifAllowlist = if (on) settings.notifAllowlist + pkg
+                                else settings.notifAllowlist - pkg,
+                            ),
+                        )
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+                )
+            }
+        }
+    Spacer(Modifier.height(8.dp))
+    JarvisField(
+        "Kata kunci penting (pisah koma)", settings.notifKataPenting,
+        { onChange(settings.copy(notifKataPenting = it)) }, "mis. darurat, rapat, Kyra",
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Umumkan notifikasi penting", color = Ink)
+            Text(
+                "Dibacakan suara bila Jarvis terbuka + notifikasi penanda.",
+                color = Muted, fontSize = 12.sp,
+            )
+        }
+        Switch(
+            checked = settings.notifUmumkanPenting,
+            onCheckedChange = { onChange(settings.copy(notifUmumkanPenting = it)) },
+            colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = {
+            onNotice(ProactiveLogic.summarizeLocal(store.notifs()))
+        }) { Text("Lihat $notifCount tersimpan", color = CyanSoft, fontSize = 12.sp) }
+        OutlinedButton(onClick = {
+            store.clearNotifs(); notifCount = 0
+            onNotice("Notifikasi tersimpan dihapus Kyra.")
+        }) { Text("Hapus tersimpan", color = Danger, fontSize = 12.sp) }
+    }
+
+    SectionTitle("Briefing pagi")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Briefing terjadwal", color = Ink)
+            Text(
+                "Agenda kalender lokal + pengingat + notifikasi semalam. " +
+                    "Cuaca tidak dikarang. Alarm bisa telat beberapa menit saat doze.",
+                color = Muted, fontSize = 12.sp,
+            )
+        }
+        Switch(
+            checked = settings.briefingOn,
+            onCheckedChange = { onChange(settings.copy(briefingOn = it)) },
+            colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) {
+            JarvisField(
+                "Jam (0-23)", settings.briefingJam.toString(),
+                { onChange(settings.copy(briefingJam = it.toIntOrNull()?.coerceIn(0, 23) ?: 7)) },
+                "7",
+            )
+        }
+        Box(Modifier.weight(1f)) {
+            JarvisField(
+                "Menit (0-59)", settings.briefingMenit.toString(),
+                { onChange(settings.copy(briefingMenit = it.toIntOrNull()?.coerceIn(0, 59) ?: 0)) },
+                "0",
+            )
+        }
+    }
+    OutlinedButton(onClick = {
+        calendarPermission.launch(Manifest.permission.READ_CALENDAR)
+    }) { Text("Izinkan baca kalender lokal", color = CyanSoft, fontSize = 12.sp) }
+
+    SectionTitle("Pengingat lokal")
+    if (reminders.isEmpty()) {
+        Text("Belum ada pengingat aktif. Bilang saja: \"ingatkan aku … 30 menit lagi\".",
+            color = Muted, fontSize = 12.sp)
+    }
+    reminders.forEach { reminder ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(reminder.text, color = Ink, fontSize = 14.sp)
+                Text(
+                    java.text.SimpleDateFormat("EEEE HH:mm", java.util.Locale("id", "ID"))
+                        .format(java.util.Date(reminder.at)),
+                    color = Muted, fontSize = 11.sp,
+                )
+            }
+            OutlinedButton(onClick = {
+                store.deleteReminder(reminder.id)
+                ProactiveScheduler.cancelReminder(context, reminder.id)
+                reminders = store.reminders().filter { !it.done }
+            }) { Text("Hapus", color = Danger, fontSize = 12.sp) }
+        }
+    }
+    JarvisField("Pengingat baru", reminderText, { reminderText = it }, "mis. minum obat")
+    JarvisField("Menit dari sekarang", reminderMinutes, { reminderMinutes = it }, "60")
+    OutlinedButton(onClick = {
+        val menit = reminderMinutes.toLongOrNull() ?: 0L
+        if (reminderText.isBlank() || menit <= 0) {
+            onNotice("Isi pengingat + menit yang benar dulu Kyra.")
+        } else {
+            val reminder: Reminder = store.addReminder(
+                reminderText, System.currentTimeMillis() + menit * 60_000,
+            )
+            ProactiveScheduler.scheduleReminder(context, reminder)
+            reminders = store.reminders().filter { !it.done }
+            reminderText = ""
+            onNotice("Pengingat dibuat Kyra: ${reminder.text} ($menit menit lagi).")
+        }
+    }) { Text("Buat pengingat", color = CyanSoft, fontSize = 12.sp) }
+    Text(
+        "Jangan lupa tap Simpan pengaturan di bawah agar toggle proaktif berlaku.",
+        color = Muted, fontSize = 12.sp,
+    )
 }
 
 @Composable
@@ -1760,10 +2055,15 @@ private fun SettingsScreen(
     var voiceGender by remember(initial) { mutableStateOf(initial.voiceGender) }
     var voiceEngine by remember(initial) { mutableStateOf(initial.voiceEngine) }
     var voiceRate by remember(initial) { mutableStateOf(initial.voiceRate) }
+    var edgeVoiceId by remember(initial) { mutableStateOf(initial.edgeVoiceId) }
+    var ttsProvider by remember(initial) { mutableStateOf(initial.ttsProvider) }
+    var ttsApiKey by remember(initial) { mutableStateOf(initial.ttsApiKey) }
+    var ttsVoiceId by remember(initial) { mutableStateOf(initial.ttsVoiceId) }
     var voicePitch by remember(initial) { mutableStateOf(initial.voicePitch) }
     var orbStyle by remember(initial) { mutableStateOf(initial.orbStyle) }
     var hanyaSuaraSaya by remember(initial) { mutableStateOf(initial.hanyaSuaraSaya) }
     var updateToken by remember(initial) { mutableStateOf(initial.updateGithubToken) }
+    var proactive by remember(initial) { mutableStateOf(initial) }
     var category by remember { mutableStateOf<SettingCategory?>(null) }
     var settingQuery by remember { mutableStateOf("") }
     var speakerThreshold by remember(initial) { mutableStateOf(initial.speakerThreshold) }
@@ -1780,8 +2080,15 @@ private fun SettingsScreen(
         pantauGrup = pantauGrup, tanyaPaijo = tanyaPaijo,
         voiceGender = voiceGender, voiceEngine = voiceEngine,
         voiceRate = voiceRate, voicePitch = voicePitch, orbStyle = orbStyle,
+        edgeVoiceId = edgeVoiceId, ttsProvider = ttsProvider, ttsApiKey = ttsApiKey, ttsVoiceId = ttsVoiceId,
         hanyaSuaraSaya = hanyaSuaraSaya, speakerThreshold = speakerThreshold,
         updateGithubToken = updateToken,
+        notifBacaOn = proactive.notifBacaOn, notifAllowlist = proactive.notifAllowlist,
+        notifKataPenting = proactive.notifKataPenting,
+        notifUmumkanPenting = proactive.notifUmumkanPenting,
+        briefingOn = proactive.briefingOn,
+        briefingJam = proactive.briefingJam.coerceIn(0, 23),
+        briefingMenit = proactive.briefingMenit.coerceIn(0, 59),
         )
     }
 
@@ -1802,6 +2109,9 @@ private fun SettingsScreen(
         SettingCategory.MCP to ("$activeMcpCount server · $memoraSummary" to "mcp memora server tool izin"),
         SettingCategory.KANTOR to ((if (pantauGrup) "Pantau grup aktif" else "Grup Muse Talk") to "kantor grup muse talk paijo token"),
         SettingCategory.BROWSER to ("WebView terisolasi" to "browser webview cookie hapus data"),
+        SettingCategory.PROAKTIF to (
+            (if (proactive.notifBacaOn) "${proactive.notifAllowlist.size} aplikasi dibaca" else "Mati") to
+                "proaktif notifikasi briefing pengingat alarm share kalender"),
         SettingCategory.UPDATE to ("Versi $appVersionName" to "update versi unduh pasang apk github releases token"),
         SettingCategory.TENTANG to ("Jarvis $appVersionName" to "tentang versi kredit riwayat hapus"),
     )
@@ -2239,7 +2549,7 @@ private fun SettingsScreen(
             Spacer(Modifier.height(6.dp))
         }
         Text(
-            voicePreset.desc + ". Jujur: preset gaya dari suara neural Gadis/Ardi " +
+            voicePreset.desc + ". Jujur: preset gaya di atas voice library baru (Andrew/Ava/Brian/Emma) " +
                 "(nada + kecepatan diatur), bukan kloning suara aktor filmnya.",
             color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
         )
@@ -2276,7 +2586,7 @@ private fun SettingsScreen(
         Spacer(Modifier.height(6.dp))
         Text(
             if (voiceEngine == "online") {
-                "Suara neural Indonesia (Gadis/Ardi) yang luwes, bukan robot. " +
+                "Suara neural library baru (multilingual + serumpun), voice lama dibuang. " +
                     "Jujur: teks yang dibacakan dikirim ke server Microsoft untuk disuarakan. " +
                     "Kalau offline/gagal, otomatis pakai suara bawaan HP."
             } else {
@@ -2317,6 +2627,74 @@ private fun SettingsScreen(
             valueRange = 0.7f..1.3f,
             colors = SliderDefaults.colors(thumbColor = Cyan, activeTrackColor = Cyan),
         )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("Library suara (baru, ganti total)", color = Ink)
+        Text(
+            "Voice lama dibuang. Ketuk nama untuk memilih, tombol play untuk dengar contoh. " +
+                "Preset karakter tetap mengatur nada+kecepatan di atasnya. Online: teks dikirim ke Microsoft.",
+            color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        EDGE_VOICE_LIBRARY.forEach { v ->
+            val selected = edgeVoiceId == v.id
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) Panel else Color.Black)
+                    .border(1.dp, if (selected) Cyan else Line, RoundedCornerShape(12.dp))
+                    .clickable { edgeVoiceId = v.id }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(v.label + if (selected) " ✓" else "", color = if (selected) CyanSoft else Ink, fontSize = 14.sp)
+                    Text(v.desc, color = Muted, fontSize = 11.sp)
+                }
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        runCatching {
+                            testVoice.testSpeak(current().copy(edgeVoiceId = v.id, ttsProvider = ""))
+                        }
+                    }
+                }) { Text("▶", color = CyanSoft) }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Suara premium (API key sendiri, opsional)", color = Ink)
+        Text(
+            "ElevenLabs/OpenAI TTS bila Kyra punya key; teks dikirim ke penyedia itu, " +
+                "key terenkripsi Keystore. Kosongkan untuk pakai library gratis di atas.",
+            color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("" to "Tidak pakai", "elevenlabs" to "ElevenLabs", "openai" to "OpenAI").forEach { (value, label) ->
+                val selected = ttsProvider == value
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) Panel else Color.Black)
+                        .border(1.dp, if (selected) Cyan else Line, RoundedCornerShape(999.dp))
+                        .clickable { ttsProvider = value }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) { Text(label, color = if (selected) CyanSoft else Muted, fontSize = 12.sp) }
+            }
+        }
+        if (ttsProvider.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = ttsApiKey, onValueChange = { ttsApiKey = it },
+                label = { Text("API key TTS", color = Muted) },
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                colors = jarvisFieldColors(),
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = ttsVoiceId, onValueChange = { ttsVoiceId = it },
+                label = { Text("Voice ID (kosong = bawaan penyedia)", color = Muted) },
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                colors = jarvisFieldColors(),
+            )
         }
         OutlinedButton(onClick = {
             scope.launch { runCatching { testVoice.testSpeak(current()) } }
@@ -2461,6 +2839,13 @@ private fun SettingsScreen(
             }.onSuccess { onNotice("Data browser Jarvis dibersihkan Kyra (cookie + storage).") }
                 .onFailure { onNotice("Gagal membersihkan data browser Kyra.") }
         }) { Text("Hapus data browser Jarvis", color = Danger) }
+        }
+        if (category == SettingCategory.PROAKTIF) {
+        ProactiveSection(
+            settings = proactive,
+            onChange = { proactive = it },
+            onNotice = onNotice,
+        )
         }
         if (category == SettingCategory.UPDATE) {
         UpdateSection(
