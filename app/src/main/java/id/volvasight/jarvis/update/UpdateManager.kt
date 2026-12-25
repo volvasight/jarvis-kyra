@@ -25,6 +25,15 @@ import org.json.JSONObject
  * Changelog dari body release. TIDAK PERNAH memasang otomatis: Kyra yang
  * mengetuk "Unduh & pasang" dan mengonfirmasi di installer sistem.
  */
+data class PatchInfo(
+    val fromCode: Int,
+    val name: String,
+    val assetApiUrl: String,
+    val size: Long,
+    val sha256: String = "",
+    val targetSha256: String = "",
+)
+
 data class UpdateInfo(
     val versionName: String,
     val versionCode: Int,
@@ -33,7 +42,12 @@ data class UpdateInfo(
     val apkName: String,
     val changelog: String,
     val sha256: String = "",
+    val apkSize: Long = 0,
+    /** Patch delta JVP1 untuk versionCode tertentu, bila release menyediakannya. */
+    val patches: List<PatchInfo> = emptyList(),
 ) {
+    fun patchFor(currentCode: Int): PatchInfo? = patches.firstOrNull { it.fromCode == currentCode }
+
     /** Lebih baru dari versi terpasang? versionCode body menang, selain itu semver tag. */
     fun isNewerThan(currentName: String, currentCode: Int): Boolean =
         if (versionCode > 0 && currentCode > 0) versionCode > currentCode
@@ -80,6 +94,28 @@ object UpdateManager {
         val apiUrl = asset.optString("url").trim()
         if (!apiUrl.startsWith("https://")) return null
         val digest = asset.optString("digest").trim()
+        // Metadata patch di body, satu baris per patch (tools/make_patch.py):
+        // patch: from=18 file=Jarvis-v0.4.5-from18.jvpatch size=N sha256=<hex> targetSha256=<hex>
+        val assetByName = mutableMapOf<String, JSONObject>()
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            assetByName[a.optString("name")] = a
+        }
+        val patches = Regex(
+            """patch:\s*from=(\d+)\s+file=(\S+)\s+size=(\d+)(?:\s+sha256=([0-9a-fA-F]{64}))?(?:\s+targetSha256=([0-9a-fA-F]{64}))?""",
+        ).findAll(body).mapNotNull { m ->
+            val a = assetByName[m.groupValues[2]] ?: return@mapNotNull null
+            val url = a.optString("url").trim()
+            if (!url.startsWith("https://")) return@mapNotNull null
+            PatchInfo(
+                fromCode = m.groupValues[1].toIntOrNull() ?: return@mapNotNull null,
+                name = m.groupValues[2],
+                assetApiUrl = url,
+                size = m.groupValues[3].toLongOrNull() ?: a.optLong("size"),
+                sha256 = m.groupValues[4].lowercase(),
+                targetSha256 = m.groupValues[5].lowercase(),
+            )
+        }.toList()
         UpdateInfo(
             versionName = tag.removePrefix("v").removePrefix("V"),
             versionCode = Regex("""versionCode\s*[:=]\s*(\d+)""")
@@ -89,6 +125,8 @@ object UpdateManager {
             changelog = body.trim(),
             sha256 = digest.removePrefix("sha256:").takeIf { digest.startsWith("sha256:") }
                 ?.lowercase() ?: "",
+            apkSize = asset.optLong("size"),
+            patches = patches,
         )
     }.getOrNull()
 
@@ -130,14 +168,78 @@ object UpdateManager {
         }
     }
 
-    /** Unduh asset APK ke cache/updates dengan progress 0f..1f (-1 tak diketahui). */
+    private fun downloadAsset(
+        apiUrl: String, githubToken: String, target: File,
+        onProgress: (Float) -> Unit,
+    ) {
+        val conn = open(apiUrl, githubToken, "application/octet-stream")
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) error("Unduh patch gagal: HTTP $code Kyra.")
+            val total = conn.contentLengthLong
+            var done = 0L
+            conn.inputStream.use { input ->
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        done += read
+                        onProgress(if (total > 0) done.toFloat() / total else -1f)
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+        if (target.length() <= 0L) error("File patch kosong Kyra.")
+    }
+
+    /**
+     * Unduh update ke cache/updates dengan progress 0f..1f (-1 tak diketahui).
+     * Bila release punya patch JVP1 untuk versionCode terpasang, unduh patch
+     * saja, terapkan ke APK terpasang (sourceDir), verifikasi sha256 target
+     * byte-identik sebelum installer. Gagal apa pun di jalur patch ->
+     * fallback otomatis unduh full (dilaporkan lewat onStatus, jujur).
+     * Catatan: v0.4.2 belum kenal patch, jadi naik ke v0.4.4 sekali ini
+     * tetap full; patch berlaku mulai update sesudahnya.
+     */
     suspend fun download(
         context: Context,
         info: UpdateInfo,
         githubToken: String,
         onProgress: (Float) -> Unit,
+        onStatus: (String) -> Unit = {},
     ): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val (_, currentCode) = currentVersion(context)
+        val patch = info.patchFor(currentCode)
+        if (patch != null) {
+            runCatching {
+                onStatus(
+                    "Mengunduh patch saja Kyra (${patch.size / 1_000_000} MB, " +
+                        "bukan full ${info.apkSize / 1_000_000} MB)…",
+                )
+                val patchFile = File(dir, patch.name)
+                downloadAsset(patch.assetApiUrl, githubToken, patchFile, onProgress)
+                if (patch.sha256.isNotBlank() &&
+                    !sha256Hex(patchFile).equals(patch.sha256, true)
+                ) error("sha256 patch tidak cocok Kyra.")
+                val base = File(context.applicationInfo.sourceDir)
+                val target = File(dir, info.apkName)
+                JarvisPatch.apply(base, patchFile, target)
+                val expect = patch.targetSha256.ifBlank { info.sha256 }
+                if (expect.isNotBlank() && !sha256Hex(target).equals(expect, true)) {
+                    target.delete()
+                    error("sha256 hasil patch tidak cocok Kyra.")
+                }
+                onStatus("Patch terpasang + terverifikasi byte-identik Kyra. Membuka installer…")
+                return@withContext target
+            }.onFailure {
+                onStatus("Patch gagal (${it.message}) Kyra, lanjut unduh full…")
+            }
+        }
         val target = File(dir, info.apkName)
         val conn = open(info.assetApiUrl, githubToken, "application/octet-stream")
         try {
