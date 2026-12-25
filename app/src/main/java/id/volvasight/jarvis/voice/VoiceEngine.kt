@@ -1,8 +1,11 @@
 package id.volvasight.jarvis.voice
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.audiofx.Visualizer
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -19,8 +22,13 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -64,6 +72,30 @@ class VoiceEngine(context: Context) {
     private var completion: CompletableDeferred<Unit>? = null
     private var pendingLocal: PendingLocal? = null
     private var ttsCreating = false
+
+    private val _amplitude = MutableStateFlow(0f)
+
+    /**
+     * Amplitudo bicara 0..1 real-time untuk animasi orb yang hidup mengikuti
+     * kata: jalur online dari gelombang audio asli (Visualizer di sesi
+     * MediaPlayer), jalur TTS bawaan dari denyut per rentang kata
+     * (UtteranceProgressListener.onRangeStart) + envelope decay. Diam = 0.
+     */
+    val amplitude: StateFlow<Float> = _amplitude.asStateFlow()
+
+    private val _isSpeaking = MutableStateFlow(false)
+
+    /**
+     * True selama ucapan sedang disiapkan/dibacakan (online maupun bawaan
+     * HP). UI memakainya untuk tombol STOP bicara + tap orb; [stop]
+     * memotong player/TTS dan mengembalikan ini ke false + amplitudo 0.
+     */
+    val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    @Volatile private var visualizer: Visualizer? = null
+    @Volatile private var decayRunning = false
+    @Volatile private var rangeSeenGen = -1
+    private val pulseRunnables = mutableListOf<Runnable>()
 
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
@@ -137,6 +169,123 @@ class VoiceEngine(context: Context) {
         return availability >= TextToSpeech.LANG_AVAILABLE
     }
 
+
+    // ------------------------------------------------------ amplitudo bicara
+
+    /** Smoothing attack cepat, decay lambat, supaya orb menyentak per suku kata. */
+    private fun pushAmplitude(target: Float) {
+        val t = target.coerceIn(0f, 1f)
+        val cur = _amplitude.value
+        val coeff = if (t > cur) 0.70f else 0.30f
+        _amplitude.value = cur + (t - cur) * coeff
+    }
+
+    /** Denyut sesaat (per kata) lalu envelope decay halus ke 0. */
+    private fun pulseAmplitude(strength: Float) {
+        val s = strength.coerceIn(0f, 1f)
+        if (s > _amplitude.value) _amplitude.value = s
+        startDecay()
+    }
+
+    private fun startDecay() {
+        if (decayRunning) return
+        decayRunning = true
+        mainHandler.post(object : Runnable {
+            override fun run() {
+                val next = _amplitude.value * 0.78f
+                if (next < 0.02f || shutDown) {
+                    _amplitude.value = 0f
+                    decayRunning = false
+                } else {
+                    _amplitude.value = next
+                    mainHandler.postDelayed(this, 45L)
+                }
+            }
+        })
+    }
+
+    private fun resetAmplitude() {
+        synchronized(lock) {
+            pulseRunnables.forEach { mainHandler.removeCallbacks(it) }
+            pulseRunnables.clear()
+        }
+        _amplitude.value = 0f
+    }
+
+    /**
+     * Denyut per kata terjadwal: fallback bila Visualizer tidak tersedia
+     * (izin mic ditolak/OEM rewel) atau engine TTS tidak mengirim
+     * onRangeStart ([skipIfRangeSeen]). Interval dari durasi total dibagi
+     * jumlah kata; kekuatan denyut bervariasi mengikuti panjang kata.
+     */
+    private fun scheduleWordPulses(gen: Int, text: String, totalMs: Long, skipIfRangeSeen: Boolean) {
+        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return
+        val interval = (totalMs / words.size).coerceIn(160L, 500L)
+        words.forEachIndexed { index, word ->
+            val runnable = Runnable {
+                if (isCurrent(gen) && !(skipIfRangeSeen && rangeSeenGen == gen)) {
+                    pulseAmplitude(0.45f + 0.09f * (word.length % 6))
+                }
+            }
+            synchronized(lock) { if (isCurrent(gen)) pulseRunnables.add(runnable) }
+            mainHandler.postDelayed(runnable, interval * index)
+        }
+    }
+
+    /**
+     * Pasang Visualizer ke sesi audio [player]: gelombang 8-bit unsigned
+     * (tengah 128) dihitung RMS-nya jadi amplitudo. Butuh izin RECORD_AUDIO
+     * (sudah diminta untuk mic). Gagal di sebagian OEM = return false,
+     * caller memakai denyut per kata. API sesuai dokumentasi resmi Android
+     * (developer.android.com/reference/android/media/audiofx/Visualizer).
+     */
+    private fun attachVisualizer(gen: Int, player: MediaPlayer): Boolean {
+        if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return false
+        return runCatching {
+            val viz = Visualizer(player.audioSessionId)
+            val range = Visualizer.getCaptureSizeRange()
+            viz.captureSize = range[0].coerceAtLeast(128)
+            val rate = minOf(20_000, Visualizer.getMaxCaptureRate())
+            viz.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+                override fun onWaveFormDataCapture(
+                    visualizer: Visualizer?, waveform: ByteArray?, samplingRate: Int,
+                ) {
+                    if (!isCurrent(gen) || waveform == null || waveform.isEmpty()) return
+                    var sum = 0.0
+                    for (b in waveform) {
+                        val v = (b.toInt() and 0xFF) - 128
+                        sum += v * v
+                    }
+                    val rms = sqrt(sum / waveform.size) / 128.0
+                    pushAmplitude((rms * 2.4).pow(0.7).toFloat())
+                }
+
+                override fun onFftDataCapture(
+                    visualizer: Visualizer?, fft: ByteArray?, samplingRate: Int,
+                ) = Unit
+            }, rate, true, false)
+            viz.enabled = true
+            synchronized(lock) {
+                if (isCurrent(gen)) visualizer = viz
+                else runCatching { viz.release() }
+            }
+            isCurrent(gen)
+        }.getOrDefault(false)
+    }
+
+    /** Lepas Visualizer. Panggil hanya sambil pegang [lock] atau saat finish. */
+    private fun releaseVisualizerLocked() {
+        visualizer?.let { viz ->
+            runCatching { viz.enabled = false }
+            runCatching { viz.setDataCaptureListener(null, 0, false, false) }
+            runCatching { viz.release() }
+        }
+        visualizer = null
+    }
+
     // ------------------------------------------------------------------ inti
 
     private fun speakInternal(rawText: String, settings: JarvisSettings): CompletableDeferred<Unit> {
@@ -152,6 +301,7 @@ class VoiceEngine(context: Context) {
             gen = generation
             cancelCurrentLocked()
             completion = done
+            _isSpeaking.value = true
         }
         if (settings.voiceEngine.equals("online", ignoreCase = true)) {
             speakOnline(gen, text, settings)
@@ -165,8 +315,12 @@ class VoiceEngine(context: Context) {
 
     private fun complete(gen: Int) {
         synchronized(lock) {
-            if (gen == generation) completion?.complete(Unit)
+            if (gen == generation) {
+                completion?.complete(Unit)
+                _isSpeaking.value = false
+            }
         }
+        if (gen == generation) startDecay()
     }
 
     /** Batalkan websocket/player/TTS yang jalan. Panggil hanya sambil pegang [lock]. */
@@ -175,6 +329,11 @@ class VoiceEngine(context: Context) {
         timeoutRunnable = null
         runCatching { webSocket?.cancel() }
         webSocket = null
+        releaseVisualizerLocked()
+        pulseRunnables.forEach { mainHandler.removeCallbacks(it) }
+        pulseRunnables.clear()
+        _amplitude.value = 0f
+        _isSpeaking.value = false
         mediaPlayer?.let { player ->
             runCatching { player.stop() }
             runCatching { player.release() }
@@ -317,6 +476,11 @@ class VoiceEngine(context: Context) {
                 player.setDataSource(file.absolutePath)
                 player.setOnPreparedListener { prepared ->
                     if (isCurrent(gen)) {
+                        if (!attachVisualizer(gen, prepared)) {
+                            val total = runCatching { prepared.duration.toLong() }
+                                .getOrDefault(0L)
+                            scheduleWordPulses(gen, fallbackText, total, skipIfRangeSeen = false)
+                        }
                         runCatching { prepared.start() }
                             .onFailure { finishPlayer(gen, prepared, file, fallbackText, settings) }
                     } else {
@@ -362,7 +526,10 @@ class VoiceEngine(context: Context) {
         settings: JarvisSettings,
     ) {
         synchronized(lock) {
-            if (mediaPlayer === player) mediaPlayer = null
+            if (mediaPlayer === player) {
+                mediaPlayer = null
+                releaseVisualizerLocked()
+            }
         }
         runCatching { player.release() }
         runCatching { file.delete() }
@@ -376,10 +543,10 @@ class VoiceEngine(context: Context) {
 
     private fun buildSsml(text: String, settings: JarvisSettings): String {
         val voiceName = if (isCowok(settings)) "id-ID-ArdiNeural" else "id-ID-GadisNeural"
-        val ratePercent = ((settings.voiceRate - 1f) * 100f).roundToInt().coerceIn(-50, 100)
+        val ratePercent = ((settings.effVoiceRate - 1f) * 100f).roundToInt().coerceIn(-50, 100)
         // Suara neural sudah bergender sendiri; pitch di sini murni dari
         // settings.voicePitch (penyesuaian gender hanya untuk TTS bawaan HP).
-        val pitchHz = ((settings.voicePitch - 1f) * 50f).roundToInt().coerceIn(-50, 50)
+        val pitchHz = ((settings.effVoicePitch - 1f) * 50f).roundToInt().coerceIn(-50, 50)
         return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='id-ID'>" +
             "<voice name='$voiceName'>" +
             "<prosody pitch='${signed(pitchHz)}Hz' rate='${signed(ratePercent)}%' volume='+0%'>" +
@@ -469,10 +636,32 @@ class VoiceEngine(context: Context) {
         val engine = tts ?: return
         runCatching {
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
+                override fun onStart(utteranceId: String?) {
+                    utteranceGen(utteranceId)?.let { gen ->
+                        if (isCurrent(gen)) pulseAmplitude(0.6f)
+                    }
+                }
+
+                // Dipanggil saat rentang kata/frasa mulai diucapkan (API 26+,
+                // hanya bila engine TTS menyediakan timing): denyut orb
+                // mengikuti kata yang sedang dibacakan.
+                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                    utteranceGen(utteranceId)?.let { gen ->
+                        if (isCurrent(gen)) {
+                            rangeSeenGen = gen
+                            pulseAmplitude(0.5f + 0.08f * ((end - start).coerceAtLeast(1) % 6))
+                        }
+                    }
+                }
 
                 override fun onDone(utteranceId: String?) {
                     utteranceGen(utteranceId)?.let { complete(it) }
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    utteranceGen(utteranceId)?.let { gen ->
+                        if (isCurrent(gen)) startDecay()
+                    }
                 }
 
                 @Deprecated("Deprecated in Java")
@@ -518,11 +707,17 @@ class VoiceEngine(context: Context) {
         runCatching {
             engine.language = Locale("id", "ID")
             pickVoice(engine, settings)?.let { voice -> runCatching { engine.voice = voice } }
-            engine.setSpeechRate(settings.voiceRate.coerceIn(0.5f, 2.0f))
+            engine.setSpeechRate(settings.effVoiceRate.coerceIn(0.5f, 2.0f))
             val genderPitch = if (isCowok(settings)) 0.9f else 1.05f
-            engine.setPitch((genderPitch * settings.voicePitch).coerceIn(0.5f, 2.0f))
+            engine.setPitch((genderPitch * settings.effVoicePitch).coerceIn(0.5f, 2.0f))
             val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "$UTTERANCE_PREFIX$gen")
-            if (result == TextToSpeech.ERROR) complete(gen)
+            if (result == TextToSpeech.ERROR) {
+                complete(gen)
+            } else {
+                val words = text.split(Regex("\\s+")).count { it.isNotBlank() }
+                val totalMs = (words * 340L / settings.effVoiceRate.coerceIn(0.5f, 2.0f)).toLong()
+                scheduleWordPulses(gen, text, totalMs, skipIfRangeSeen = true)
+            }
         }.onFailure {
             complete(gen)
         }
@@ -568,7 +763,7 @@ class VoiceEngine(context: Context) {
     }
 
     private fun isCowok(settings: JarvisSettings): Boolean =
-        settings.voiceGender.equals("cowok", ignoreCase = true)
+        settings.effVoiceGender.equals("cowok", ignoreCase = true)
 
     // ------------------------------------------------------------ teks bersih
 
