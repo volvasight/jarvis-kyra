@@ -22,7 +22,10 @@ class BrowserVoiceFixTest {
     fun normalizeUrlBrowser() {
         assertEquals("https://example.com", JarvisBrowser.normalizeUrl("example.com"))
         assertEquals("http://example.com/x", JarvisBrowser.normalizeUrl("http://example.com/x"))
-        assertTrue(JarvisBrowser.normalizeUrl("harga pecel")!!.startsWith("https://duckduckgo.com/?q="))
+        assertEquals(
+            "https://duckduckgo.com/?q=harga%20pecel",
+            JarvisBrowser.normalizeUrl("harga pecel"),
+        )
         assertNull(JarvisBrowser.normalizeUrl(""))
         assertNull(JarvisBrowser.normalizeUrl("javascript:alert(1)"))
         assertNull(JarvisBrowser.normalizeUrl("file:///etc/passwd"))
