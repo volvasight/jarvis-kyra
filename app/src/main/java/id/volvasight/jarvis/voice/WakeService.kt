@@ -25,6 +25,7 @@ import id.volvasight.jarvis.ui.MainActivity
  */
 class WakeService : Service() {
     private var recognizer: SpeechRecognizer? = null
+    private val micCapture = MicCapture()
     private var voice: VoiceEngine? = null
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var running = false
@@ -55,6 +56,7 @@ class WakeService : Service() {
         handler.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
+        micCapture.stop()
         voice?.shutdown()
         voice = null
         super.onDestroy()
@@ -75,6 +77,7 @@ class WakeService : Service() {
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() = Unit
             override fun onError(error: Int) {
+                micCapture.stop()
                 if (running && !speaking) handler.postDelayed({ listen() }, 900)
             }
             override fun onResults(results: Bundle?) {
@@ -91,11 +94,41 @@ class WakeService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
+        // Verifikasi pembicara: rekam jalur AudioRecord paralel (recognizer
+        // tidak memberi audio mentah), dicek sebelum perintah diteruskan.
+        if (SettingsStore(this).load().hanyaSuaraSaya) micCapture.start()
         runCatching { rec.startListening(intent) }
             .onFailure { if (running) handler.postDelayed({ listen() }, 1500) }
     }
 
     private fun handleHeard(heard: String) {
+        val settings = SettingsStore(this).load()
+        if (settings.hanyaSuaraSaya) {
+            val samples = micCapture.stop()
+            Thread {
+                val owner = SettingsStore(this).ownerEmbedding()
+                val result = owner?.let {
+                    SpeakerVerifier.verify(this, it, samples, settings.speakerThreshold)
+                }
+                handler.post {
+                    if (result?.ok == true) {
+                        handleHeardVerified(heard)
+                    } else {
+                        // Fail-closed: suara tidak dikenali, perintah diabaikan.
+                        android.util.Log.i(
+                            "JarvisWake",
+                            "suara tidak dikenali (skor ${result?.score ?: 0f}), diabaikan",
+                        )
+                        if (running && !speaking) handler.postDelayed({ listen() }, 600)
+                    }
+                }
+            }.start()
+            return
+        }
+        handleHeardVerified(heard)
+    }
+
+    private fun handleHeardVerified(heard: String) {
         val text = heard.lowercase().trim()
         if (awaitingCommand) {
             awaitingCommand = false
