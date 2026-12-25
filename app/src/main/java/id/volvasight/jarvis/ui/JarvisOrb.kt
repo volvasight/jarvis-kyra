@@ -424,13 +424,13 @@ private fun DrawScope.drawArcReactor(
     drawGlow(proj, style, radiusMul = 1.25f + clock.amp * 0.25f, alpha = 0.30f + clock.amp * 0.35f)
 
     // Tiga cincin torus, masing-masing miring & berputar di sumbu berbeda.
-    drawTorus(proj, style, ringR = 1.18f, tube = 0.045f,
+    drawTorus(proj, style, clock, ringR = 1.18f, tube = 0.045f,
         ax = 1.45f + 0.15f * sin(clock.time * 0.5f), ay = clock.spin * 0.55f + 2f, az = -0.35f,
         phase = clock.spin * 1.4f, dots = 84)
-    drawTorus(proj, style, ringR = 1.02f, tube = 0.07f,
+    drawTorus(proj, style, clock, ringR = 1.02f, tube = 0.07f,
         ax = 1.25f + 0.18f * sin(clock.time * 0.6f), ay = clock.spin * 0.9f, az = 0f,
         phase = -clock.spin * 2.0f, dots = 84)
-    drawTorus(proj, style, ringR = 0.86f, tube = 0.055f,
+    drawTorus(proj, style, clock, ringR = 0.86f, tube = 0.055f,
         ax = 0.5f, ay = -clock.spin * 1.25f, az = 0.6f,
         phase = clock.spin * 2.6f, dots = 72)
 
@@ -444,6 +444,7 @@ private fun DrawScope.drawArcReactor(
 private fun DrawScope.drawTorus(
     proj: Projector,
     style: OrbStyle,
+    clock: OrbClock,
     ringR: Float,
     tube: Float,
     ax: Float, ay: Float, az: Float,

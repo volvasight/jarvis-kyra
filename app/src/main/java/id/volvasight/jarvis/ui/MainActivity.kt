@@ -97,8 +97,12 @@ import id.volvasight.jarvis.data.BrainProfile
 import id.volvasight.jarvis.data.VoicePreset
 import id.volvasight.jarvis.data.HistoryStore
 import id.volvasight.jarvis.data.JarvisSettings
+import id.volvasight.jarvis.data.McpServer
 import id.volvasight.jarvis.data.SecretCipher
 import id.volvasight.jarvis.data.SettingsStore
+import id.volvasight.jarvis.data.JarvisSkill
+import id.volvasight.jarvis.data.SkillStatus
+import id.volvasight.jarvis.data.SkillStore
 import id.volvasight.jarvis.net.BrainClient
 import id.volvasight.jarvis.net.BrainEvent
 import id.volvasight.jarvis.net.AppApproval
@@ -106,6 +110,7 @@ import id.volvasight.jarvis.net.ChatTurn
 import id.volvasight.jarvis.net.PhoneGuard
 import id.volvasight.jarvis.net.RoomClient
 import id.volvasight.jarvis.net.RoomMessage
+import id.volvasight.jarvis.net.McpRisk
 import id.volvasight.jarvis.phone.Capsule
 import id.volvasight.jarvis.phone.HARD_BLOCKED_SUBSTRINGS
 import id.volvasight.jarvis.phone.JarvisAccessibilityService
@@ -132,7 +137,7 @@ private val Panel = Color(0xFF10181C)
 private val Line = Color(0xFF1D2B31)
 private val Danger = Color(0xFFFCA5A5)
 
-enum class JarvisTab(val label: String) { NGOBROL("Ngobrol"), MATA("Mata"), CHAT("Chat"), KANTOR("Kantor"), ATUR("Pengaturan") }
+enum class JarvisTab(val label: String) { NGOBROL("Ngobrol"), MATA("Mata"), CHAT("Chat"), KANTOR("Kantor"), SKILL("Skill"), ATUR("Pengaturan") }
 enum class JarvisState(val label: String) {
     SIAGA("SIAGA"), MENDENGARKAN("MENDENGARKAN"), BERPIKIR("BERPIKIR"),
 }
@@ -150,6 +155,31 @@ internal fun isStopCommand(heard: String): Boolean {
         .filter { it.isNotBlank() }
     if (words.isEmpty() || words.size > 3) return false
     return words.first() in setOf("stop", "diam", "berhenti", "cukup")
+}
+
+/**
+ * Mode "Tanya Paijo": perintah diawali "tanya paijo ..." diteruskan ke Paijo
+ * ASLI lewat grup Kantor (relay), bukan ke otak model. Kembalikan isi
+ * pertanyaannya, atau null bila bukan perintah tanya-paijo / kosong.
+ */
+internal fun parseAskPaijo(raw: String): String? {
+    val text = raw.trim()
+    val match = Regex("(?i)^tanya\\s+paijo\\b[\\s,:-]*").find(text) ?: return null
+    return text.substring(match.range.last + 1).trim().ifBlank { null }
+}
+
+/**
+ * Ambil jawaban Paijo dari pesan grup: hanya pesan penulis "paijo" yang
+ * menyebut penanda [jarvis-ask:<id>] persis. Penanda + sapaan @jarvis
+ * dibuang dari teks jawaban. Null bila bukan jawaban untuk id ini.
+ */
+internal fun extractPaijoAnswer(author: String, body: String, askId: String): String? {
+    if (!author.equals("paijo", ignoreCase = true)) return null
+    val marker = "[jarvis-ask:$askId]"
+    if (!body.contains(marker)) return null
+    return body.replace(marker, "")
+        .replace(Regex("(?i)@jarvis\\b"), "")
+        .trim().ifBlank { null }
 }
 
 class PendingApproval(val tool: String, val args: JSONObject) {
@@ -196,6 +226,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     val settingsStore = remember { SettingsStore(context) }
     val historyStore = remember { HistoryStore(context) }
     val brain = remember { BrainClient() }
+    val skillStore = remember { SkillStore(context) }
 
     var settings by remember { mutableStateOf(settingsStore.load()) }
     var tab by remember { mutableStateOf(JarvisTab.NGOBROL) }
@@ -207,6 +238,8 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     var pendingRisky by remember { mutableStateOf<PendingRisky?>(null) }
     var stopped by remember { mutableStateOf(false) }
     var micMuted by remember { mutableStateOf(false) }
+    // Tombol "Tanya Paijo" di Ngobrol: perintah berikutnya diteruskan ke Paijo.
+    var askPaijoArmed by remember { mutableStateOf(false) }
     // Auto-hide navbar (layar Ngobrol): header+tab+baris mic sembunyi setelah
     // ±3 detik tanpa sentuhan, tinggal orb+status. Sentuh layar / swipe dari
     // bawah memunculkan lagi; tidak pernah terkunci.
@@ -263,9 +296,80 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
         }
     }
 
+    /**
+     * Relay ke Paijo asli lewat grup Kantor: posting @paijo berpenanda unik,
+     * pantau balasan Paijo yang menyebut penanda itu (polling hemat 10 detik,
+     * maks 3 menit), lalu tampilkan + ucapkan. Timeout jujur di UI.
+     */
+    fun askPaijo(question: String, onDone: ((String) -> Unit)? = null) {
+        if (sendJob?.isActive == true) return
+        stopped = false
+        turns.add(ChatTurn("user", "Tanya Paijo: $question"))
+        spokenText = "Menanyakan ke Paijo…"
+        persist()
+        if (settings.officeToken.isBlank()) {
+            val msg = "Jarvis belum gabung grup Kantor Kyra, jadi belum bisa tanya Paijo. " +
+                "Gabung dulu di tab Kantor ya."
+            turns.add(ChatTurn("trace", msg)); spokenText = msg; persist()
+            tab = JarvisTab.KANTOR
+            return
+        }
+        state = JarvisState.BERPIKIR
+        sendJob = scope.launch {
+            try {
+                val room = RoomClient(settings)
+                val askId = (System.currentTimeMillis() % 100000000).toString(36)
+                val marker = "[jarvis-ask:$askId]"
+                room.post(
+                    "@paijo $marker Kyra bertanya lewat Jarvis: $question\n" +
+                        "Balas di grup ini dan sebut penanda $marker persis di jawabanmu " +
+                        "supaya Jarvis bisa meneruskannya ke Kyra.",
+                )
+                turns.add(ChatTurn("trace", "Pertanyaan terkirim ke Paijo di grup, menunggu balasan…"))
+                persist()
+                var answer: String? = null
+                val deadline = System.currentTimeMillis() + 3 * 60 * 1000L
+                while (answer == null && !stopped && System.currentTimeMillis() < deadline) {
+                    delay(10_000)
+                    val fetched = runCatching { room.fetch(0, 100) }.getOrNull() ?: continue
+                    answer = fetched.messages
+                        .mapNotNull { extractPaijoAnswer(it.author, it.body, askId) }
+                        .lastOrNull()
+                }
+                if (answer != null) {
+                    val reply = "Kata Paijo: $answer"
+                    turns.add(ChatTurn("assistant", reply))
+                    spokenText = reply
+                    persist()
+                    speak(reply)
+                    onDone?.invoke(reply)
+                } else if (!stopped) {
+                    val msg = "Paijo belum membalas dalam 3 menit Kyra. Pertanyaannya sudah " +
+                        "ada di grup Kantor, jawabannya bisa kamu lihat di sana nanti."
+                    turns.add(ChatTurn("trace", msg)); spokenText = msg; persist()
+                }
+            } catch (e: Exception) {
+                val msg = e.message ?: "Gagal menghubungi grup Kantor Kyra."
+                turns.add(ChatTurn("trace", msg)); spokenText = msg; persist()
+            } finally {
+                state = JarvisState.SIAGA
+            }
+        }
+    }
+
     fun send(raw: String, onDone: ((String) -> Unit)? = null) {
         val text = raw.trim()
         if (text.isEmpty() || sendJob?.isActive == true) return
+        // Mode Tanya Paijo: awalan "tanya paijo ..." atau tombol Ngobrol.
+        if (settings.tanyaPaijo) {
+            val question = parseAskPaijo(text) ?: if (askPaijoArmed) text else null
+            if (question != null) {
+                askPaijoArmed = false
+                askPaijo(question, onDone)
+                return
+            }
+        }
+        askPaijoArmed = false
         stopped = false
         turns.add(ChatTurn("user", text))
         spokenText = "“$text”"
@@ -291,6 +395,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                     context = context,
                     phoneGuard = phoneGuard,
                     isStopped = { stopped },
+                    skillContext = skillStore.promptContext(text),
                 )
                 turns.add(ChatTurn("assistant", reply))
                 spokenText = reply
@@ -462,7 +567,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     // dan loop ini mati sendiri saat app background (komposisi berhenti).
     LaunchedEffect(settings.micSelaluOn, micMuted, tab, state) {
         if (!settings.micSelaluOn || micMuted) return@LaunchedEffect
-        if (tab == JarvisTab.ATUR || tab == JarvisTab.KANTOR) return@LaunchedEffect
+        if (tab == JarvisTab.ATUR || tab == JarvisTab.KANTOR || tab == JarvisTab.SKILL) return@LaunchedEffect
         if (state != JarvisState.SIAGA) return@LaunchedEffect
         val granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO,
@@ -483,7 +588,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     LaunchedEffect(settings.pantauGrup, settings.officeToken) {
         if (!settings.pantauGrup || settings.officeToken.isBlank()) return@LaunchedEffect
         while (true) {
-            runCatching { checkRoom(settings, settingsStore, roomMessages) { msg, taskId ->
+            runCatching { checkRoom(settings, settingsStore, skillStore, roomMessages) { msg, taskId ->
                 send("Tugas dari grup Muse Talk: $msg") { reply ->
                     scope.launch {
                         runCatching {
@@ -514,7 +619,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                         onClick = { tab = item; pokeChrome() },
                         icon = { Text(when (item) {
                             JarvisTab.NGOBROL -> "◎"; JarvisTab.MATA -> "◉"; JarvisTab.CHAT -> "☰"
-                            JarvisTab.KANTOR -> "▦"; JarvisTab.ATUR -> "⚙"
+                            JarvisTab.KANTOR -> "▦"; JarvisTab.SKILL -> "✦"; JarvisTab.ATUR -> "⚙"
                         }, color = if (tab == item) Cyan else Muted) },
                         label = { Text(item.label, fontSize = 12.sp) },
                         colors = NavigationBarItemDefaults.colors(
@@ -557,6 +662,17 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                         chromeVisible = chromeShown,
                         onPokeChrome = { pokeChrome() },
                         amplitude = orbAmplitude,
+                        askPaijoArmed = askPaijoArmed,
+                        onAskPaijo = {
+                            if (settings.officeToken.isBlank()) {
+                                notice = "Gabung grup dulu di tab Kantor ya Kyra, baru bisa tanya Paijo."
+                                tab = JarvisTab.KANTOR
+                            } else {
+                                askPaijoArmed = true
+                                spokenText = "Silakan tanya, nanti kuteruskan ke Paijo."
+                                micTapped()
+                            }
+                        },
                         onToggleMute = { micMuted = !micMuted; if (micMuted) { micAmplitude = 0f; recognizer?.cancel(); state = JarvisState.SIAGA } },
                     )
                     JarvisTab.MATA -> MataScreen(
@@ -596,7 +712,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                         onCheck = {
                             scope.launch {
                                 roomStatus = "Mengecek grup…"
-                                runCatching { checkRoom(settings, settingsStore, roomMessages) { msg, taskId ->
+                                runCatching { checkRoom(settings, settingsStore, skillStore, roomMessages) { msg, taskId ->
                                     send("Tugas dari grup Muse Talk: $msg") { reply ->
                                         scope.launch {
                                             runCatching {
@@ -610,6 +726,10 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                                     .onFailure { roomStatus = it.message ?: "Grup tidak terjangkau." }
                             }
                         },
+                        onNotice = { notice = it },
+                    )
+                    JarvisTab.SKILL -> SkillScreen(
+                        skillStore = skillStore,
                         onNotice = { notice = it },
                     )
                     JarvisTab.ATUR -> SettingsScreen(
@@ -646,7 +766,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
             title = { Text("Izin dulu ya Kyra", color = CyanSoft) },
             text = {
                 Column {
-                    Text("Jarvis mau menulis ke Memora (${pending.tool}):", color = Ink)
+                    Text("Jarvis mau memakai tool MCP (${pending.tool}):", color = Ink)
                     Spacer(Modifier.height(8.dp))
                     Text(
                         pending.args.toString(2).take(1200),
@@ -794,6 +914,8 @@ private fun NgobrolScreen(
     onPokeChrome: () -> Unit,
     amplitude: () -> Float,
     onToggleMute: () -> Unit,
+    askPaijoArmed: Boolean = false,
+    onAskPaijo: () -> Unit = {},
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Orb proporsional: dibatasi lebar, tinggi area, dan batas maksimum,
@@ -838,6 +960,20 @@ private fun NgobrolScreen(
                 }
             }
             Spacer(Modifier.weight(1f))
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(), exit = fadeOut(),
+            ) {
+                OutlinedButton(
+                    onClick = onAskPaijo,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                ) {
+                    Text(
+                        if (askPaijoArmed) "Mendengarkan pertanyaan buat Paijo…" else "Tanya Paijo",
+                        color = CyanSoft, fontSize = 13.sp,
+                    )
+                }
+            }
             AnimatedVisibility(
                 visible = chromeVisible,
                 enter = slideInVertically { it } + fadeIn(),
@@ -1009,6 +1145,7 @@ private fun jarvisFieldColors() = OutlinedTextFieldDefaults.colors(
 private suspend fun checkRoom(
     settings: JarvisSettings,
     store: SettingsStore,
+    skillStore: SkillStore,
     inbox: MutableList<RoomMessage>,
     onTask: (String, String?) -> Unit,
 ): String {
@@ -1023,7 +1160,31 @@ private suspend fun checkRoom(
     val fresh = fetched.messages.filter { it.author != settings.officeName }
     inbox.addAll(0, fresh.reversed())
     while (inbox.size > 50) inbox.removeAt(inbox.size - 1)
-    val tasks = fresh.filter { "@${settings.officeName}" in it.body.lowercase() }
+    // Push skill dari Paijo/agen: "@jarvis install-skill" + blok kode SKILL.md
+    // atau URL. Skill masuk MENUNGGU persetujuan Kyra, tidak langsung aktif.
+    val installs = fresh.mapNotNull { msg ->
+        SkillStore.extractInstall(msg.body, settings.officeName)?.let { msg to it }
+    }
+    installs.forEach { (msg, payload) ->
+        val report = try {
+            val raw = when (payload) {
+                is SkillStore.InstallPayload.Content -> payload.markdown
+                is SkillStore.InstallPayload.Url -> SkillStore.download(payload.url)
+                SkillStore.InstallPayload.Empty ->
+                    throw IllegalArgumentException("tidak ada blok kode SKILL.md atau URL di pesan")
+            }
+            val skill = skillStore.install(raw, source = "grup:${msg.author}")
+            "Skill '${skill.name}' v${skill.version} dari ${msg.author} diterima, " +
+                "menunggu persetujuan Kyra di tab Skill Jarvis."
+        } catch (e: Exception) {
+            "Install skill dari ${msg.author} gagal: ${e.message}"
+        }
+        runCatching { room.post(report, msg.taskId) }
+    }
+    val installIds = installs.map { it.first.id }.toSet()
+    val tasks = fresh.filter {
+        "@${settings.officeName}" in it.body.lowercase() && it.id !in installIds
+    }
     tasks.forEach { onTask(it.body, it.taskId) }
     room.setStatus("siaga")
     return when {
@@ -1062,6 +1223,187 @@ private fun JarvisField(
 }
 
 @Composable
+private fun SkillScreen(skillStore: SkillStore, onNotice: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var skills by remember { mutableStateOf(skillStore.list()) }
+    var url by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf<JarvisSkill?>(null) }
+    fun refresh() { skills = skillStore.list() }
+
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val bytes = input.readBytes()
+                        require(bytes.size <= 256 * 1024) { "File skill terlalu besar, maks 256KB." }
+                        bytes.toString(Charsets.UTF_8)
+                    } ?: throw IllegalStateException("File tidak bisa dibaca.")
+                }
+                val skill = skillStore.install(raw, source = "file")
+                refresh()
+                onNotice("Skill '${skill.name}' masuk Kyra, menunggu persetujuanmu di bawah.")
+            } catch (e: Exception) {
+                onNotice("Install skill gagal: ${e.message}")
+            } finally { busy = false }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp),
+    ) {
+        SectionTitle("Skill Jarvis")
+        Text(
+            "Skill = instruksi tambahan cara kerja (SKILL.md). Skill dari luar " +
+                "tidak langsung aktif: kamu setujui dulu di sini, versinya terpaku " +
+                "sesuai isi saat disetujui. Skill tidak bisa melangkahi rem " +
+                "keamanan (bank terlarang, kartu izin, verifikasi suara).",
+            color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = { filePicker.launch(arrayOf("text/*", "application/octet-stream")) },
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Color(0xFF04222B)),
+            ) { Text("Install dari file", fontWeight = FontWeight.Bold) }
+        }
+        Spacer(Modifier.height(10.dp))
+        JarvisField("URL SKILL.md (raw/GitHub)", url, { url = it },
+            hint = "https://github.com/.../SKILL.md")
+        OutlinedButton(
+            onClick = {
+                if (url.isBlank()) { onNotice("Tempel URL skill dulu Kyra."); return@OutlinedButton }
+                busy = true
+                scope.launch {
+                    try {
+                        val raw = SkillStore.download(url)
+                        val skill = skillStore.install(raw, source = "url")
+                        url = ""
+                        refresh()
+                        onNotice("Skill '${skill.name}' terunduh, menunggu persetujuanmu.")
+                    } catch (e: Exception) {
+                        onNotice("Install dari URL gagal: ${e.message}")
+                    } finally { busy = false }
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (busy) "Memproses…" else "Install dari URL", color = CyanSoft) }
+        Text(
+            "Paijo juga bisa push skill lewat grup Kantor: pesan " +
+                "\"@jarvis install-skill\" + isi SKILL.md dalam blok kode atau URL-nya.",
+            color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+
+        val pending = skills.filter { it.status == SkillStatus.MENUNGGU }
+        if (pending.isNotEmpty()) {
+            SectionTitle("Menunggu persetujuanmu (${pending.size})")
+            pending.forEach { skill ->
+                SkillCard(skill, onView = { viewing = skill }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                skillStore.approve(skill.slug); refresh()
+                                onNotice("Skill '${skill.name}' disetujui dan aktif Kyra.")
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Cyan, contentColor = Color(0xFF04222B)),
+                        ) { Text("Setuju", fontWeight = FontWeight.Bold) }
+                        OutlinedButton(onClick = {
+                            skillStore.delete(skill.slug); refresh()
+                            onNotice("Skill '${skill.name}' ditolak dan dihapus.")
+                        }) { Text("Tolak", color = Danger) }
+                    }
+                }
+            }
+        }
+
+        SectionTitle("Terinstall (${skills.count { it.status == SkillStatus.DISETUJUI }})")
+        skills.filter { it.status == SkillStatus.DISETUJUI }.forEach { skill ->
+            SkillCard(skill, onView = { viewing = skill }) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (skill.enabled) "Aktif" else "Nonaktif",
+                        color = if (skill.enabled) CyanSoft else Muted, fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = skill.enabled,
+                        onCheckedChange = { skillStore.setEnabled(skill.slug, it); refresh() },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    TextButton(onClick = {
+                        skillStore.delete(skill.slug); refresh()
+                        onNotice("Skill '${skill.name}' dihapus Kyra.")
+                    }) { Text("Hapus", color = Danger) }
+                }
+            }
+        }
+        Spacer(Modifier.height(32.dp))
+    }
+
+    viewing?.let { skill ->
+        AlertDialog(
+            onDismissRequest = { viewing = null },
+            containerColor = Panel,
+            title = { Text("${skill.name} v${skill.version}", color = CyanSoft) },
+            text = {
+                Text(
+                    skill.raw.take(6000),
+                    color = Ink, fontSize = 12.sp, lineHeight = 17.sp,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewing = null }) { Text("Tutup", color = CyanSoft) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SkillCard(
+    skill: JarvisSkill,
+    onView: () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp)
+            .clip(RoundedCornerShape(16.dp)).background(Panel)
+            .border(1.dp, Line, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+    ) {
+        Text("${skill.name} · v${skill.version}", color = Ink,
+            fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(skill.description, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Sumber: ${skill.source}" +
+                if (skill.status == SkillStatus.MENUNGGU) " · menunggu persetujuan" else "",
+            color = Muted, fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        actions()
+        TextButton(onClick = onView) { Text("Lihat isi", color = CyanSoft) }
+    }
+}
+
+@Composable
 private fun SettingsScreen(
     initial: JarvisSettings,
     brain: BrainClient,
@@ -1077,8 +1419,9 @@ private fun SettingsScreen(
         mutableStateListOf<BrainProfile>().apply { addAll(initial.brains) }
     }
     var voicePreset by remember(initial) { mutableStateOf(initial.voicePreset) }
-    var memoraUrl by remember(initial) { mutableStateOf(initial.memoraUrl) }
-    var memoraKey by remember(initial) { mutableStateOf(initial.memoraApiKey) }
+    val mcpServers = remember(initial) {
+        mutableStateListOf<McpServer>().apply { addAll(initial.mcpServers) }
+    }
     var ttsOn by remember(initial) { mutableStateOf(initial.ttsOn) }
     var dengarTerus by remember(initial) { mutableStateOf(initial.dengarTerus) }
     var micSelaluOn by remember(initial) { mutableStateOf(initial.micSelaluOn) }
@@ -1086,6 +1429,7 @@ private fun SettingsScreen(
     var officeUrl by remember(initial) { mutableStateOf(initial.officeBaseUrl) }
     var officeName by remember(initial) { mutableStateOf(initial.officeName) }
     var pantauGrup by remember(initial) { mutableStateOf(initial.pantauGrup) }
+    var tanyaPaijo by remember(initial) { mutableStateOf(initial.tanyaPaijo) }
     var voiceGender by remember(initial) { mutableStateOf(initial.voiceGender) }
     var voiceEngine by remember(initial) { mutableStateOf(initial.voiceEngine) }
     var voiceRate by remember(initial) { mutableStateOf(initial.voiceRate) }
@@ -1095,16 +1439,20 @@ private fun SettingsScreen(
     var speakerThreshold by remember(initial) { mutableStateOf(initial.speakerThreshold) }
     var testing by remember { mutableStateOf(false) }
 
-    fun current() = initial.copy(
+    fun current(): JarvisSettings {
+        val memora = mcpServers.firstOrNull { it.isMemora }
+        return initial.copy(
         brains = brains.toList(), voicePreset = voicePreset,
-        memoraUrl = memoraUrl, memoraApiKey = memoraKey, ttsOn = ttsOn,
+        mcpServers = mcpServers.toList(),
+        memoraUrl = memora?.url ?: "", memoraApiKey = memora?.apiKey ?: "", ttsOn = ttsOn,
         dengarTerus = dengarTerus, micSelaluOn = micSelaluOn, navbarAutoHide = navbarAutoHide,
         officeBaseUrl = officeUrl, officeName = officeName,
-        pantauGrup = pantauGrup,
+        pantauGrup = pantauGrup, tanyaPaijo = tanyaPaijo,
         voiceGender = voiceGender, voiceEngine = voiceEngine,
         voiceRate = voiceRate, voicePitch = voicePitch, orbStyle = orbStyle,
         hanyaSuaraSaya = hanyaSuaraSaya, speakerThreshold = speakerThreshold,
-    )
+        )
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -1195,7 +1543,8 @@ private fun SettingsScreen(
         Text("Tambah otak dari templat:", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("9router", "OpenCode", "NVIDIA", "OpenRouter", "Custom").forEach { name ->
+            listOf("9router", "OpenCode", "NVIDIA", "OpenRouter",
+                "Meta Muse Spark (model Paijo)", "Custom").forEach { name ->
                 Box(
                     Modifier.clip(RoundedCornerShape(999.dp))
                         .background(Panel)
@@ -1205,8 +1554,16 @@ private fun SettingsScreen(
                                 BrainProfile(
                                     id = "otak-${System.nanoTime()}",
                                     name = name,
-                                    baseUrl = if (name == "OpenRouter") {
-                                        "https://openrouter.ai/api/v1"
+                                    baseUrl = when (name) {
+                                        "OpenRouter" -> "https://openrouter.ai/api/v1"
+                                        // Meta Model API resmi (OpenAI-compatible):
+                                        // model yang sama dengan Paijo, tapi BUKAN
+                                        // Paijo pribadi (tanpa memori/kepribadiannya).
+                                        "Meta Muse Spark (model Paijo)" -> "https://api.meta.ai/v1"
+                                        else -> ""
+                                    },
+                                    model = if (name == "Meta Muse Spark (model Paijo)") {
+                                        "muse-spark-1.3"
                                     } else "",
                                 ),
                             )
@@ -1217,25 +1574,151 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "Catatan: http polos diizinkan khusus 9router lewat Tailscale. Di luar jaringanmu, pakai https.",
+            "Catatan: http polos diizinkan khusus 9router lewat Tailscale. Di luar jaringanmu, pakai https. " +
+                "Templat Meta Muse Spark memakai model yang sama dengan Paijo (muse-spark-1.3) " +
+                "lewat Meta Model API resmi, key dari dev.meta.ai — itu modelnya saja, bukan Paijo " +
+                "pribadi. Buat Paijo asli, pakai mode Tanya Paijo di bawah.",
             color = Muted, fontSize = 12.sp,
         )
 
-        SectionTitle("Ingatan — Memora")
-        JarvisField("URL MCP Memora", memoraUrl, { memoraUrl = it }, "https://namalaptop.tailnet.ts.net/mcp")
-        JarvisField("API key Memora", memoraKey, { memoraKey = it }, secret = true)
-        OutlinedButton(
-            enabled = !testing,
-            onClick = {
-                testing = true
-                scope.launch {
-                    runCatching { brain.testMemora(current()) }
-                        .onSuccess { onMemoraStatus(true); onNotice(it) }
-                        .onFailure { onMemoraStatus(false); onNotice(it.message ?: "Tes Memora gagal.") }
-                    testing = false
+        SectionTitle("MCP — Memora + server lain")
+        Text(
+            "Tambah server MCP lain selain Memora (Streamable HTTP). Tool semua server aktif " +
+                "digabung ke otak dengan prefix nama server, maks 64 tool. Tool tulis/kirim/" +
+                "bayar/hapus selalu minta izinmu; tool server lain juga selalu tanya sampai " +
+                "kamu tandai boleh langsung per tool. API key terenkripsi Keystore, " +
+                "tidak pernah ditampilkan utuh di jejak.",
+            color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        mcpServers.forEachIndexed { index, server ->
+            fun update(changed: McpServer) { mcpServers[index] = changed }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(Panel)
+                    .border(1.dp, if (server.enabled) Cyan else Line, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        server.displayName + if (server.isMemora) " (ingatan)" else "",
+                        color = Ink, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(if (server.enabled) "Aktif" else "Mati", color = Muted, fontSize = 12.sp)
+                    Spacer(Modifier.size(6.dp))
+                    Switch(
+                        checked = server.enabled,
+                        onCheckedChange = { update(server.copy(enabled = it)) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+                    )
                 }
-            },
-        ) { Text("Tes Memora", color = CyanSoft) }
+                Spacer(Modifier.height(8.dp))
+                JarvisField("Nama server", server.name, { update(server.copy(name = it)) },
+                    "mis. Memora / GitHub / cuaca")
+                JarvisField("URL MCP (Streamable HTTP)", server.url,
+                    { update(server.copy(url = it)) },
+                    "https://namalaptop.tailnet.ts.net/mcp")
+                JarvisField("API key / bearer", server.apiKey,
+                    { update(server.copy(apiKey = it)) },
+                    "kosongkan bila tanpa key", secret = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        enabled = !testing,
+                        onClick = {
+                            testing = true
+                            scope.launch {
+                                runCatching { brain.testMcpServer(server) }
+                                    .onSuccess { tools ->
+                                        update(server.copy(knownTools = tools))
+                                        if (server.isMemora) onMemoraStatus(true)
+                                        onNotice(
+                                            "MCP ${server.displayName} nyambung Kyra, " +
+                                                "${tools.size} tool terlihat.",
+                                        )
+                                    }
+                                    .onFailure {
+                                        if (server.isMemora) onMemoraStatus(false)
+                                        onNotice(it.message ?: "Tes MCP gagal.")
+                                    }
+                                testing = false
+                            }
+                        },
+                    ) { Text("Tes koneksi", color = CyanSoft, fontSize = 12.sp) }
+                    OutlinedButton(onClick = { mcpServers.removeAt(index) }) {
+                        Text("Hapus", color = Danger, fontSize = 12.sp)
+                    }
+                }
+                if (server.knownTools.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Tool (${server.knownTools.size}) — izin per tool:",
+                        color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    )
+                    server.knownTools.forEach { tool ->
+                        val risky = McpRisk.isRisky(tool)
+                        val allowedDirect = !McpRisk.needsApproval(
+                            server.isMemora, tool, server.safeTools,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${server.slug}__$tool", color = Ink, fontSize = 12.sp)
+                                Text(
+                                    when {
+                                        risky -> "berisiko: selalu tanya izin"
+                                        allowedDirect -> "boleh langsung"
+                                        else -> "selalu tanya izin"
+                                    },
+                                    color = Muted, fontSize = 11.sp,
+                                )
+                            }
+                            Switch(
+                                checked = allowedDirect,
+                                enabled = !risky && !server.isMemora,
+                                onCheckedChange = { direct ->
+                                    update(
+                                        server.copy(
+                                            safeTools = if (direct) {
+                                                server.safeTools + tool
+                                            } else {
+                                                server.safeTools - tool
+                                            },
+                                        ),
+                                    )
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+                            )
+                        }
+                    }
+                    if (server.isMemora) {
+                        Text(
+                            "Memora: search/read boleh langsung, create/patch/save selalu izin. " +
+                                "Tool Memora lain tidak diekspos.",
+                            color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Tekan Tes koneksi untuk melihat daftar tool + atur izinnya.",
+                        color = Muted, fontSize = 11.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        OutlinedButton(onClick = {
+            mcpServers.add(McpServer(id = "mcp-${System.nanoTime()}"))
+        }) { Text("+ Tambah server MCP", color = CyanSoft) }
+        if (mcpServers.none { it.isMemora }) {
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = {
+                mcpServers.add(
+                    0,
+                    McpServer(id = "memora", name = "Memora", isMemora = true),
+                )
+            }) { Text("+ Tambah Memora", color = CyanSoft) }
+        }
 
         SectionTitle("Tangan — operasikan HP")
         Text(
@@ -1492,6 +1975,24 @@ private fun SettingsScreen(
             "Token grup didapat dari tombol Gabung grup di tab Kantor, tersimpan terenkripsi Keystore.",
             color = Muted, fontSize = 12.sp,
         )
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Mode Tanya Paijo", color = Ink)
+                Text(
+                    "Bilang/ketik \"tanya paijo …\" atau tap tombol Tanya Paijo di layar " +
+                        "Ngobrol: pertanyaan diteruskan ke Paijo ASLI lewat grup Kantor dan " +
+                        "jawabannya dibacakan Jarvis (tunggu maks 3 menit). Butuh Jarvis " +
+                        "sudah gabung grup. Beda dengan otak Meta Muse Spark: itu modelnya " +
+                        "saja, tanpa memori/kepribadian Paijo.",
+                    color = Muted, fontSize = 12.sp,
+                )
+            }
+            Switch(
+                checked = tanyaPaijo, onCheckedChange = { tanyaPaijo = it },
+                colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+            )
+        }
 
         Spacer(Modifier.height(24.dp))
         Button(
