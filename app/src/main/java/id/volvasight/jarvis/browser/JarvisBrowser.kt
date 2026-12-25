@@ -3,7 +3,6 @@ package id.volvasight.jarvis.browser
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -121,6 +120,10 @@ object JarvisBrowser {
         return view
     }
 
+    /**
+     * Murni Kotlin tanpa android.net.Uri: stub Uri di unit test JVM
+     * mengembalikan null (NPE), dan logika ini tidak butuh Android.
+     */
     fun normalizeUrl(raw: String): String? {
         val text = raw.trim()
         if (text.isBlank()) return null
@@ -132,11 +135,28 @@ object JarvisBrowser {
             text.startsWith("http://", true) || text.startsWith("https://", true) -> text
             // Kata pencarian tanpa titik = cari di DuckDuckGo.
             !text.contains('.') || text.contains(' ') ->
-                "https://duckduckgo.com/?q=" + Uri.encode(text)
+                "https://duckduckgo.com/?q=" + percentEncode(text)
             else -> "https://$text"
         }
-        val scheme = Uri.parse(withScheme).scheme?.lowercase()
-        return if (scheme == "http" || scheme == "https") withScheme else null
+        return if (withScheme.startsWith("http://", true) ||
+            withScheme.startsWith("https://", true)
+        ) withScheme else null
+    }
+
+    /** Percent-encode UTF-8 (pengganti Uri.encode), spasi jadi %20. */
+    private fun percentEncode(text: String): String {
+        val sb = StringBuilder()
+        for (byte in text.toByteArray(Charsets.UTF_8)) {
+            val c = byte.toInt().toChar()
+            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' ||
+                c == '-' || c == '_' || c == '.' || c == '~'
+            ) {
+                sb.append(c)
+            } else {
+                sb.append('%').append("%02X".format(byte.toInt() and 0xFF))
+            }
+        }
+        return sb.toString()
     }
 
     suspend fun open(context: Context, rawUrl: String): String {
