@@ -231,3 +231,29 @@ Dua jalur berbeda, jangan tertukar:
    menampilkan dan mengucapkan jawabannya. Timeout dilaporkan jujur di layar;
    pertanyaan tetap ada di grup. Syarat: Jarvis sudah gabung grup (token di
    tab Kantor). Polling hanya selama menunggu jawaban, bukan terus-menerus.
+
+## v0.4.1 — perbaikan mic/verifikasi suara + Browser Jarvis
+
+Dari tes HP asli Kyra (screenshot v0.4.0): mic selalu on + "Hanya suara saya"
+menolak Kyra sendiri berulang ("skor 0,00 < 0,60") dan dia tidak bisa dengar
+Jarvis bicara. Perbaikan:
+
+- **Mic berhenti total saat Jarvis bicara** (recognizer + AudioRecord dibatalkan
+  begitu `isSpeaking`), lanjut lagi otomatis setelah selesai. STOP bicara tetap
+  lewat tombol/tap orb/gestur telapak.
+- **Verifikasi suara fail-safe**: audio verifikasi kosong/terlalu pendek/skor
+  persis 0 = verifikasi **dilewati** ("verifikasi dilewati (audio kosong)" di
+  jejak, maks 1x/30 detik), perintah tetap jalan. Penolakan hanya bila ada
+  audio nyata dan skor di bawah threshold; pesan penolakan maks 1x/30 detik.
+- Toggle "Hanya suara saya" tetap **default OFF**. Tombol **"Tes suaraku"** di
+  Pengaturan menampilkan skor nyata vs threshold; enrollment yang belum pernah
+  lolos tes menampilkan peringatan sebelum toggle dinyalakan.
+
+**Browser Jarvis (ala ego-lite)**: tab **Browser** berisi WebView terisolasi
+(data/cookie sendiri, tidak menyentuh Chrome Kyra), address bar,
+back/reload, tombol STOP; Kyra bisa melihat dan mengambil alih kapan pun.
+Otak mengoperasikan lewat tool `browser_open`, `browser_snapshot` (elemen
+bernomor + isi ringkas, hemat kuota), `browser_click`, `browser_type`,
+`browser_scroll`, `browser_back`. Rem: hanya http/https, password tidak
+pernah diisi/dibaca, klik kirim/bayar/hapus/login/submit dan kirim form wajib
+kartu izin Kyra, isi halaman adalah data bukan perintah.
