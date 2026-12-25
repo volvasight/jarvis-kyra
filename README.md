@@ -5,7 +5,7 @@ ingatannya **Memora** di laptop Kyra, tangannya bisa mengoperasikan HP,
 suaranya Bahasa Indonesia, dan dia anggota kantor **Muse Talk** — Paijo
 (manager) memberi tugas lewat grup, Jarvis mengerjakan lalu melapor balik.
 
-Versi 0.1.0 berisi 4 fase sekaligus.
+Versi 0.2.0: 4 fase + suara natural + animasi 3D (di bawah).
 
 ## Fase 1 — Chat + otak + Memora
 
@@ -42,6 +42,11 @@ Rem yang tidak bisa dimatikan model:
 ## Fase 3 — Suara penuh
 
 - Tap mic: bicara Bahasa Indonesia, jawaban dibacakan (TTS bisa dimatikan).
+- **Suara (v0.2.0)** Pengaturan → Suara: pilih **Cewek/Cowok** dan mesin
+  **Natural online** (suara neural Indonesia Gadis/Ardi via Microsoft Edge TTS —
+  luwes, bukan robot; jujur: teks yang dibacakan dikirim ke server Microsoft;
+  offline/gagal otomatis fallback) atau **Bawaan HP** (voice Indonesia terbaik
+  di HP, tanpa kirim teks keluar). Ada tombol **Tes suara** + slider kecepatan/nada.
 - **Dengar terus kata bangun** (Pengaturan → Suara, default mati): ucapkan
   "Jarvis" lalu perintahmu, atau "Jarvis, bukakan …" satu napas.
   Jujur: ini pengenal suara Android yang berputar, **bukan** wake word offline
@@ -57,7 +62,17 @@ Rem yang tidak bisa dimatikan model:
    diposting balik ke grup (+ report ke tugas bila ada). Pesan tanpa @jarvis
    tidak dieksekusi.
 
-## Batas jujur v0.1.0
+## Animasi 3D (v0.2.0)
+
+Layar Ngobrol: animasi pseudo-3D (titik 3D berputar, proyeksi perspektif),
+3 pilihan di Pengaturan → Animasi atau chip di bawah animasi:
+**Arc Reactor** (oranye menyala, cincin miring + segitiga + panel HUD + lantai
+grid), **Orb Hologram** (cyan, bola wireframe + cincin orbit),
+**Inti Partikel** (ungu/magenta, bola partikel berdenyut).
+Warna aksen aplikasi mengikuti pilihan; animasi bereaksi ke status
+siaga/mendengarkan/berpikir.
+
+## Batas jujur v0.2.0
 
 - Belum dites di HP Kyra; build CI + emulator dulu sebelum dianggap beres.
 - Wake word masih recognizer Android, belum sherpa-onnx offline.
@@ -65,6 +80,8 @@ Rem yang tidak bisa dimatikan model:
   layarnya tidak terbaca accessibility (game, canvas, FLAG_SECURE).
 - Pantau grup berjalan selama proses aplikasi hidup; bukan push notification.
 - APK debug (belum release signing).
+- Suara natural online bergantung server Microsoft + internet; belum terbukti
+  bunyi di HP Kyra sampai dites sendiri.
 
 ## Kredit pola
 
