@@ -17,6 +17,40 @@ enum class BrainPreset(val label: String, val defaultBaseUrl: String, val baseHi
     CUSTOM("Custom", "", "https://…/v1", "nama model"),
 }
 
+/**
+ * Satu profil otak tersimpan. Kyra bisa menyimpan banyak (OpenCode, NVIDIA,
+ * 9router, OpenRouter, Custom, …); urutan daftar = urutan prioritas failover.
+ * API key hanya hidup di memori + terenkripsi Keystore saat disimpan.
+ */
+data class BrainProfile(
+    val id: String,
+    val name: String = "Otak baru",
+    val baseUrl: String = "",
+    val apiKey: String = "",
+    val model: String = "",
+    val enabled: Boolean = true,
+) {
+    val ready: Boolean get() = enabled && baseUrl.isNotBlank() && model.isNotBlank()
+    val displayName: String get() = name.ifBlank { "Otak" }
+}
+
+/**
+ * Preset gaya suara karakter. JUJUR: ini preset gaya (voice neural Gadis/Ardi
+ * + pitch/rate) yang terinspirasi karakter film, BUKAN kloning suara aktornya.
+ * KUSTOM = gender/pitch/rate manual dari slider Kyra.
+ */
+enum class VoicePreset(
+    val label: String, val desc: String,
+    val gender: String, val pitch: Float, val rate: Float,
+) {
+    JARVIS("JARVIS", "Cowok tenang berwibawa", "cowok", 0.88f, 0.95f),
+    FRIDAY("FRIDAY", "Cewek cerdas sigap", "cewek", 1.02f, 1.06f),
+    ULTRON("ULTRON", "Cowok dalam dingin", "cowok", 0.72f, 0.88f),
+    LEMBUT("Lembut", "Cewek lembut pelan", "cewek", 1.08f, 0.92f),
+    SEKSI("Seksi", "Cewek dewasa percaya diri", "cewek", 0.94f, 0.94f),
+    KUSTOM("Kustom", "Gender + slider manual", "", 1.0f, 1.0f),
+}
+
 data class JarvisSettings(
     val preset: BrainPreset = BrainPreset.NINE_ROUTER,
     val baseUrl: String = "",
@@ -38,13 +72,28 @@ data class JarvisSettings(
     /** Threshold cosine verifikasi suara; bawaan contoh resmi sherpa-onnx 0.6. */
     val speakerThreshold: Float = 0.6f,
     val micSelaluOn: Boolean = true,
+    /** Navbar+header+baris mic sembunyi otomatis di layar Ngobrol. Default on. */
+    val navbarAutoHide: Boolean = true,
     val officeBaseUrl: String = "https://musetalk-room.untolds.workers.dev",
     val officeName: String = "jarvis",
     val officeToken: String = "",
     val pantauGrup: Boolean = false,
+    /** Daftar profil otak urut prioritas; yang aktif+siap dicoba berurutan (failover). */
+    val brains: List<BrainProfile> = emptyList(),
+    val voicePreset: VoicePreset = VoicePreset.KUSTOM,
 ) {
-    val brainReady: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank()
+    /** Profil yang benar-benar dicoba, urut prioritas. */
+    val activeBrains: List<BrainProfile> get() = brains.filter { it.ready }
+    val brainReady: Boolean get() = activeBrains.isNotEmpty()
     val memoraReady: Boolean get() = memoraUrl.isNotBlank()
+
+    // Suara efektif: preset karakter menimpa gender/pitch/rate manual.
+    val effVoiceGender: String
+        get() = if (voicePreset == VoicePreset.KUSTOM) voiceGender else voicePreset.gender
+    val effVoicePitch: Float
+        get() = if (voicePreset == VoicePreset.KUSTOM) voicePitch else voicePreset.pitch
+    val effVoiceRate: Float
+        get() = if (voicePreset == VoicePreset.KUSTOM) voiceRate else voicePreset.rate
 }
 
 /**
@@ -111,13 +160,32 @@ object SecretCipher {
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("jarvis-settings", Context.MODE_PRIVATE)
 
-    fun load(): JarvisSettings = JarvisSettings(
-        preset = runCatching {
+    fun load(): JarvisSettings {
+        val legacyPreset = runCatching {
             BrainPreset.valueOf(prefs.getString(KEY_PRESET, BrainPreset.NINE_ROUTER.name)!!)
-        }.getOrDefault(BrainPreset.NINE_ROUTER),
-        baseUrl = prefs.getString(KEY_BASE_URL, "") ?: "",
-        brainApiKey = SecretCipher.decode(prefs.getString(KEY_BRAIN_KEY, "") ?: ""),
-        model = prefs.getString(KEY_MODEL, "") ?: "",
+        }.getOrDefault(BrainPreset.NINE_ROUTER)
+        val legacyBase = prefs.getString(KEY_BASE_URL, "") ?: ""
+        val legacyModel = prefs.getString(KEY_MODEL, "") ?: ""
+        val legacyKey = SecretCipher.decode(prefs.getString(KEY_BRAIN_KEY, "") ?: "")
+        // Daftar profil terenkripsi; belum ada (v0.3.x) -> migrasi profil lama
+        // jadi profil pertama, tanpa Kyra mengisi ulang.
+        val brains = decodeBrains(
+            SecretCipher.decode(prefs.getString(KEY_BRAINS, "") ?: ""),
+        ).ifEmpty {
+            if (legacyBase.isNotBlank() || legacyModel.isNotBlank() || legacyKey.isNotBlank()) {
+                listOf(
+                    BrainProfile(
+                        id = "migrasi-1", name = legacyPreset.label,
+                        baseUrl = legacyBase, apiKey = legacyKey, model = legacyModel,
+                    ),
+                )
+            } else emptyList()
+        }
+        return JarvisSettings(
+        preset = legacyPreset,
+        baseUrl = legacyBase,
+        brainApiKey = legacyKey,
+        model = legacyModel,
         memoraUrl = prefs.getString(KEY_MEMORA_URL, "") ?: "",
         memoraApiKey = SecretCipher.decode(prefs.getString(KEY_MEMORA_KEY, "") ?: ""),
         ttsOn = prefs.getBoolean(KEY_TTS, true),
@@ -130,23 +198,32 @@ class SettingsStore(context: Context) {
         hanyaSuaraSaya = prefs.getBoolean(KEY_HANYA_SUARA, false),
         speakerThreshold = prefs.getFloat(KEY_SPEAKER_THRESHOLD, 0.6f),
         micSelaluOn = prefs.getBoolean(KEY_MIC_SELALU, true),
+        navbarAutoHide = prefs.getBoolean(KEY_NAVBAR_AUTO_HIDE, true),
         officeBaseUrl = prefs.getString(KEY_OFFICE_URL, "https://musetalk-room.untolds.workers.dev")
             ?: "https://musetalk-room.untolds.workers.dev",
         officeName = prefs.getString(KEY_OFFICE_NAME, "jarvis") ?: "jarvis",
         officeToken = SecretCipher.decode(prefs.getString(KEY_OFFICE_TOKEN, "") ?: ""),
         pantauGrup = prefs.getBoolean(KEY_PANTAU, false),
-    )
+        brains = brains,
+        voicePreset = runCatching {
+            VoicePreset.valueOf(prefs.getString(KEY_VOICE_PRESET, VoicePreset.KUSTOM.name)!!)
+        }.getOrDefault(VoicePreset.KUSTOM),
+        )
+    }
 
     /** Melempar [SecretCipher.Unavailable] kalau enkripsi gagal; tidak ada yang tersimpan. */
     fun save(settings: JarvisSettings) {
-        val brainKey = SecretCipher.encode(settings.brainApiKey.trim())
+        val brainsEnc = SecretCipher.encode(encodeBrains(settings.brains))
+        val first = settings.brains.firstOrNull()
+        val brainKey = SecretCipher.encode((first?.apiKey ?: settings.brainApiKey).trim())
         val memoraKey = SecretCipher.encode(settings.memoraApiKey.trim())
         val officeToken = SecretCipher.encode(settings.officeToken.trim())
         prefs.edit()
             .putString(KEY_PRESET, settings.preset.name)
-            .putString(KEY_BASE_URL, settings.baseUrl.trim().trimEnd('/'))
+            .putString(KEY_BRAINS, brainsEnc)
+            .putString(KEY_BASE_URL, (first?.baseUrl ?: settings.baseUrl).trim().trimEnd('/'))
             .putString(KEY_BRAIN_KEY, brainKey)
-            .putString(KEY_MODEL, settings.model.trim())
+            .putString(KEY_MODEL, (first?.model ?: settings.model).trim())
             .putString(KEY_MEMORA_URL, settings.memoraUrl.trim())
             .putString(KEY_MEMORA_KEY, memoraKey)
             .putBoolean(KEY_TTS, settings.ttsOn)
@@ -159,10 +236,12 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_HANYA_SUARA, settings.hanyaSuaraSaya)
             .putFloat(KEY_SPEAKER_THRESHOLD, settings.speakerThreshold)
             .putBoolean(KEY_MIC_SELALU, settings.micSelaluOn)
+            .putBoolean(KEY_NAVBAR_AUTO_HIDE, settings.navbarAutoHide)
             .putString(KEY_OFFICE_URL, settings.officeBaseUrl.trim().trimEnd('/'))
             .putString(KEY_OFFICE_NAME, settings.officeName.trim().ifBlank { "jarvis" })
             .putString(KEY_OFFICE_TOKEN, officeToken)
             .putBoolean(KEY_PANTAU, settings.pantauGrup)
+            .putString(KEY_VOICE_PRESET, settings.voicePreset.name)
             .apply()
     }
 
@@ -208,6 +287,40 @@ class SettingsStore(context: Context) {
         prefs.edit().putLong(KEY_OFFICE_CURSOR, cursor).apply()
     }
 
+    // Seluruh daftar profil (termasuk API key) di-JSON lalu dienkripsi
+    // SecretCipher sebagai satu blob; tidak ada key polos di prefs/log.
+    private fun encodeBrains(brains: List<BrainProfile>): String {
+        val arr = org.json.JSONArray()
+        brains.forEach { b ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("id", b.id).put("name", b.name)
+                    .put("baseUrl", b.baseUrl.trim().trimEnd('/'))
+                    .put("apiKey", b.apiKey.trim()).put("model", b.model.trim())
+                    .put("enabled", b.enabled),
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeBrains(json: String): List<BrainProfile> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(json)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                BrainProfile(
+                    id = o.optString("id").ifBlank { "otak-$i" },
+                    name = o.optString("name", "Otak"),
+                    baseUrl = o.optString("baseUrl"),
+                    apiKey = o.optString("apiKey"),
+                    model = o.optString("model"),
+                    enabled = o.optBoolean("enabled", true),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private companion object {
         const val KEY_ALLOWED_APPS = "allowed_apps"
         const val KEY_OFFICE_CURSOR = "office_cursor"
@@ -225,6 +338,7 @@ class SettingsStore(context: Context) {
         const val KEY_ORB_STYLE = "orb_style"
         const val KEY_DENGAR = "dengar_terus"
         const val KEY_MIC_SELALU = "mic_selalu_on"
+        const val KEY_NAVBAR_AUTO_HIDE = "navbar_auto_hide"
         const val KEY_OFFICE_URL = "office_url"
         const val KEY_OFFICE_NAME = "office_name"
         const val KEY_OFFICE_TOKEN = "office_token_enc"
@@ -232,5 +346,7 @@ class SettingsStore(context: Context) {
         const val KEY_HANYA_SUARA = "hanya_suara_saya"
         const val KEY_SPEAKER_THRESHOLD = "speaker_threshold"
         const val KEY_OWNER_EMBEDDING = "owner_embedding_enc"
+        const val KEY_BRAINS = "brains_enc"
+        const val KEY_VOICE_PRESET = "voice_preset"
     }
 }
