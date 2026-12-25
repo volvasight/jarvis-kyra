@@ -30,7 +30,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -41,7 +43,7 @@ import okio.ByteString
  * Mesin suara Jarvis. Dua jalur:
  *
  * 1. Online (settings.voiceEngine == "online"): suara neural Microsoft Edge
- *    readaloud — cewek id-ID-GadisNeural, cowok id-ID-ArdiNeural. JUJUR:
+ *    readaloud — library voice baru (Andrew/Ava/Brian/Emma multilingual + Jawa/Sunda), Gadis/Ardi lama dibuang. JUJUR:
  *    di jalur ini teks yang diucapkan DIKIRIM ke server Microsoft untuk
  *    disintesis jadi MP3. Jangan pakai jalur ini untuk teks yang tidak boleh
  *    keluar HP; pilih TTS bawaan HP di Pengaturan kalau keberatan.
@@ -303,7 +305,9 @@ class VoiceEngine(context: Context) {
             completion = done
             _isSpeaking.value = true
         }
-        if (settings.voiceEngine.equals("online", ignoreCase = true)) {
+        if (settings.ttsProvider.isNotBlank() && settings.ttsApiKey.isNotBlank()) {
+            speakPaid(gen, text, settings)
+        } else if (settings.voiceEngine.equals("online", ignoreCase = true)) {
             speakOnline(gen, text, settings)
         } else {
             speakLocal(gen, text, settings)
@@ -452,6 +456,46 @@ class VoiceEngine(context: Context) {
         }
     }
 
+
+    /**
+     * TTS berbayar pakai API key Kyra sendiri (opsional): ElevenLabs atau
+     * OpenAI. Teks dikirim ke penyedia itu; gagal -> jatuh ke Edge online.
+     * Key tidak pernah di-log.
+     */
+    private fun speakPaid(gen: Int, text: String, settings: JarvisSettings) {
+        Thread {
+            val mp3 = runCatching {
+                val json = org.json.JSONObject()
+                val request = if (settings.ttsProvider.equals("elevenlabs", true)) {
+                    val vid = settings.ttsVoiceId.ifBlank { "21m00Tcm4TlvDq8ikWAM" }
+                    json.put("text", text).put("model_id", "eleven_multilingual_v2")
+                    Request.Builder()
+                        .url("https://api.elevenlabs.io/v1/text-to-speech/$vid")
+                        .header("xi-api-key", settings.ttsApiKey)
+                        .header("Accept", "audio/mpeg")
+                        .post(json.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    json.put("model", "tts-1").put("input", text)
+                        .put("voice", settings.ttsVoiceId.ifBlank { "nova" })
+                        .put("response_format", "mp3")
+                        .put("speed", settings.effVoiceRate.coerceIn(0.5f, 2.0f).toDouble())
+                    Request.Builder()
+                        .url("https://api.openai.com/v1/audio/speech")
+                        .header("Authorization", "Bearer " + settings.ttsApiKey)
+                        .post(json.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                }
+                http.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.bytes() else null
+                }
+            }.getOrNull()
+            if (!isCurrent(gen)) return@Thread
+            if (mp3 != null && mp3.isNotEmpty()) playMp3(gen, mp3, text, settings)
+            else speakOnline(gen, text, settings)
+        }.start()
+    }
+
     private fun playMp3(gen: Int, mp3: ByteArray, fallbackText: String, settings: JarvisSettings) {
         val file = File(appContext.cacheDir, "jarvis-voice-$gen.mp3")
         val written = runCatching { file.writeBytes(mp3) }.isSuccess
@@ -542,12 +586,17 @@ class VoiceEngine(context: Context) {
     }
 
     private fun buildSsml(text: String, settings: JarvisSettings): String {
-        val voiceName = if (isCowok(settings)) "id-ID-ArdiNeural" else "id-ID-GadisNeural"
+        val picked = id.volvasight.jarvis.data.EDGE_VOICE_LIBRARY
+            .firstOrNull { it.id == settings.edgeVoiceId && it.id.isNotBlank() }
+        val voiceName = picked?.id ?: settings.voicePreset.edgeVoice.ifBlank {
+            if (isCowok(settings)) "en-US-AndrewMultilingualNeural"
+            else "en-US-AvaMultilingualNeural"
+        }
         val ratePercent = ((settings.effVoiceRate - 1f) * 100f).roundToInt().coerceIn(-50, 100)
         // Suara neural sudah bergender sendiri; pitch di sini murni dari
         // settings.voicePitch (penyesuaian gender hanya untuk TTS bawaan HP).
         val pitchHz = ((settings.effVoicePitch - 1f) * 50f).roundToInt().coerceIn(-50, 50)
-        return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='id-ID'>" +
+        return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${picked?.lang ?: "en-US"}'>" +
             "<voice name='$voiceName'>" +
             "<prosody pitch='${signed(pitchHz)}Hz' rate='${signed(ratePercent)}%' volume='+0%'>" +
             escapeXml(text) +
