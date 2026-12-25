@@ -5,3 +5,5 @@ local.properties
 *.keystore
 *.jks
 .idea/
+
+app/src/main/assets/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx
