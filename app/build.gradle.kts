@@ -10,8 +10,9 @@ android {
         applicationId = "id.volvasight.jarvis"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.3.0"
+        ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
         release {
@@ -38,6 +39,14 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.okhttp)
     implementation(libs.coroutines.android)
+    implementation(libs.camera.core)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.mediapipe.vision)
+    implementation(libs.mlkit.text)
+    implementation(libs.mlkit.barcode)
+    implementation(libs.sherpa.onnx)
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
 }
