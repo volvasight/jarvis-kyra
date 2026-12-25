@@ -111,6 +111,10 @@ data class JarvisSettings(
     /** Server MCP tersimpan; Memora entri pertama hasil migrasi. */
     val mcpServers: List<McpServer> = emptyList(),
     val voicePreset: VoicePreset = VoicePreset.KUSTOM,
+    /** Token GitHub read-only untuk update dari Releases repo private. Terenkripsi. */
+    val updateGithubToken: String = "",
+    /** Terakhir cek update otomatis (epoch ms); maks 1x/jam saat app dibuka. */
+    val lastUpdateCheckAt: Long = 0L,
 ) {
     /** Profil yang benar-benar dicoba, urut prioritas. */
     val activeBrains: List<BrainProfile> get() = brains.filter { it.ready }
@@ -257,6 +261,8 @@ class SettingsStore(context: Context) {
         voicePreset = runCatching {
             VoicePreset.valueOf(prefs.getString(KEY_VOICE_PRESET, VoicePreset.KUSTOM.name)!!)
         }.getOrDefault(VoicePreset.KUSTOM),
+        updateGithubToken = SecretCipher.decode(prefs.getString(KEY_UPDATE_TOKEN, "") ?: ""),
+        lastUpdateCheckAt = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L),
         )
     }
 
@@ -269,6 +275,7 @@ class SettingsStore(context: Context) {
         val memoraEntry = settings.memoraServer
         val memoraKey = SecretCipher.encode((memoraEntry?.apiKey ?: settings.memoraApiKey).trim())
         val officeToken = SecretCipher.encode(settings.officeToken.trim())
+        val updateToken = SecretCipher.encode(settings.updateGithubToken.trim())
         prefs.edit()
             .putString(KEY_PRESET, settings.preset.name)
             .putString(KEY_BRAINS, brainsEnc)
@@ -296,6 +303,8 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_PANTAU, settings.pantauGrup)
             .putBoolean(KEY_TANYA_PAIJO, settings.tanyaPaijo)
             .putString(KEY_VOICE_PRESET, settings.voicePreset.name)
+            .putString(KEY_UPDATE_TOKEN, updateToken)
+            .putLong(KEY_LAST_UPDATE_CHECK, settings.lastUpdateCheckAt)
             .apply()
     }
 
@@ -339,6 +348,10 @@ class SettingsStore(context: Context) {
 
     fun resetAllowedApps() {
         prefs.edit().remove(KEY_ALLOWED_APPS).apply()
+    }
+
+    fun saveLastUpdateCheckAt(epochMs: Long) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, epochMs).apply()
     }
 
     fun officeCursor(): Long = prefs.getLong(KEY_OFFICE_CURSOR, 0L)
@@ -452,5 +465,7 @@ class SettingsStore(context: Context) {
         const val KEY_BRAINS = "brains_enc"
         const val KEY_VOICE_PRESET = "voice_preset"
         const val KEY_MCP_SERVERS = "mcp_servers_enc"
+        const val KEY_UPDATE_TOKEN = "update_github_token_enc"
+        const val KEY_LAST_UPDATE_CHECK = "last_update_check_at"
     }
 }
