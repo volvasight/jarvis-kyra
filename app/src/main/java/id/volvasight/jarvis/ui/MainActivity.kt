@@ -131,13 +131,13 @@ import org.json.JSONObject
 // Aksen UI mengikuti gaya animasi pilihan Kyra (di-set di JarvisApp).
 private var Cyan by mutableStateOf(Color(0xFFFF8A00))
 private var CyanSoft by mutableStateOf(Color(0xFFFFC46B))
-private val Ink = Color(0xFFE6FBFF)
-private val Muted = Color(0xFF7D97A1)
+internal val Ink = Color(0xFFE6FBFF)
+internal val Muted = Color(0xFF7D97A1)
 private val Panel = Color(0xFF10181C)
 private val Line = Color(0xFF1D2B31)
-private val Danger = Color(0xFFFCA5A5)
+internal val Danger = Color(0xFFFCA5A5)
 
-enum class JarvisTab(val label: String) { NGOBROL("Ngobrol"), MATA("Mata"), CHAT("Chat"), KANTOR("Kantor"), SKILL("Skill"), ATUR("Pengaturan") }
+enum class JarvisTab(val label: String) { NGOBROL("Ngobrol"), MATA("Mata"), CHAT("Chat"), BROWSER("Browser"), KANTOR("Kantor"), SKILL("Skill"), ATUR("Pengaturan") }
 enum class JarvisState(val label: String) {
     SIAGA("SIAGA"), MENDENGARKAN("MENDENGARKAN"), BERPIKIR("BERPIKIR"),
 }
@@ -442,7 +442,23 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     DisposableEffect(Unit) {
         onDispose { recognizer?.destroy(); micCapture.stop() }
     }
+    var lastRejectNoticeAt by remember { mutableStateOf(0L) }
+    var lastSkipNoticeAt by remember { mutableStateOf(0L) }
+    fun stopListeningNow() {
+        recognizer?.cancel()
+        micCapture.stop()
+        micAmplitude = 0f
+        if (state == JarvisState.MENDENGARKAN) state = JarvisState.SIAGA
+    }
+    // Mic WAJIB berhenti total saat Jarvis bicara (tes HP Kyra: mic selalu on
+    // membuat dia tidak bisa dengar Jarvis + gema sendiri). Lanjut lagi
+    // otomatis setelah bicara selesai lewat loop mic di bawah. STOP bicara
+    // tetap lewat tombol/tap orb/gestur telapak.
+    LaunchedEffect(isSpeaking) {
+        if (isSpeaking) stopListeningNow()
+    }
     fun startListening() {
+        if (isSpeaking) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             notice = "HP ini tidak punya layanan pengenal suara Kyra. Ketik saja di Chat ya."
             return
@@ -460,6 +476,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
             override fun onError(error: Int) {
                 micAmplitude = 0f
                 micCapture.stop()
+                if (isSpeaking) return
                 state = JarvisState.SIAGA
                 if (settings.micSelaluOn && !micMuted &&
                     (error == SpeechRecognizer.ERROR_NO_MATCH ||
@@ -502,15 +519,33 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                     val result = if (owner == null) null else withContext(Dispatchers.Default) {
                         SpeakerVerifier.verify(context, owner, samples, settings.speakerThreshold)
                     }
-                    if (result?.ok == true) {
-                        send(heard)
-                    } else {
-                        val score = result?.score ?: 0f
-                        spokenText = "Suara tidak dikenali, perintah diabaikan."
-                        turns.add(ChatTurn("trace",
-                            "Suara tidak dikenali (skor ${"%.2f".format(score)} < " +
-                                "${"%.2f".format(settings.speakerThreshold)}), perintah diabaikan."))
-                        persist()
+                    when {
+                        result?.ok == true -> send(heard)
+                        // Fail-safe: audio verifikasi kosong (mic paralel bisu)
+                        // = dilewati, perintah tetap jalan, dicatat hemat.
+                        result == null || result.skipped -> {
+                            val now = System.currentTimeMillis()
+                            if (now - lastSkipNoticeAt > 30_000) {
+                                lastSkipNoticeAt = now
+                                turns.add(ChatTurn("trace",
+                                    "Verifikasi suara dilewati (audio kosong), perintah dijalankan."))
+                                persist()
+                            }
+                            send(heard)
+                        }
+                        else -> {
+                            // Audio nyata, skor di bawah threshold: tolak,
+                            // tapi jangan spam UI (maks 1x per 30 detik).
+                            val now = System.currentTimeMillis()
+                            if (now - lastRejectNoticeAt > 30_000) {
+                                lastRejectNoticeAt = now
+                                spokenText = "Suara tidak dikenali, perintah diabaikan."
+                                turns.add(ChatTurn("trace",
+                                    "Suara tidak dikenali (skor ${"%.2f".format(result.score)} < " +
+                                        "${"%.2f".format(settings.speakerThreshold)}), perintah diabaikan."))
+                                persist()
+                            }
+                        }
                     }
                 }
             }
@@ -565,8 +600,8 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     // Mic selalu on saat Jarvis dibuka (Pengaturan, default on): perintah langsung
     // tanpa wake word di dalam app. Berhenti saat mute, saat berpikir/bicara,
     // dan loop ini mati sendiri saat app background (komposisi berhenti).
-    LaunchedEffect(settings.micSelaluOn, micMuted, tab, state) {
-        if (!settings.micSelaluOn || micMuted) return@LaunchedEffect
+    LaunchedEffect(settings.micSelaluOn, micMuted, tab, state, isSpeaking) {
+        if (!settings.micSelaluOn || micMuted || isSpeaking) return@LaunchedEffect
         if (tab == JarvisTab.ATUR || tab == JarvisTab.KANTOR || tab == JarvisTab.SKILL) return@LaunchedEffect
         if (state != JarvisState.SIAGA) return@LaunchedEffect
         val granted = ContextCompat.checkSelfPermission(
@@ -574,7 +609,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) return@LaunchedEffect
         delay(600)
-        if (state == JarvisState.SIAGA && !micMuted) startListening()
+        if (state == JarvisState.SIAGA && !micMuted && !isSpeaking) startListening()
     }
     LaunchedEffect(voiceCommand) {
         val cmd = voiceCommand
@@ -619,7 +654,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                         onClick = { tab = item; pokeChrome() },
                         icon = { Text(when (item) {
                             JarvisTab.NGOBROL -> "◎"; JarvisTab.MATA -> "◉"; JarvisTab.CHAT -> "☰"
-                            JarvisTab.KANTOR -> "▦"; JarvisTab.SKILL -> "✦"; JarvisTab.ATUR -> "⚙"
+                            JarvisTab.BROWSER -> "🌐"; JarvisTab.KANTOR -> "▦"; JarvisTab.SKILL -> "✦"; JarvisTab.ATUR -> "⚙"
                         }, color = if (tab == item) Cyan else Muted) },
                         label = { Text(item.label, fontSize = 12.sp) },
                         colors = NavigationBarItemDefaults.colors(
@@ -702,6 +737,10 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                         isSpeaking = isSpeaking, onStopSpeaking = { stopSpeaking() },
                         onSend = { send(it) }, onMic = { micTapped() }, onStop = { stopAll() },
                     )
+                    JarvisTab.BROWSER -> BrowserScreen(
+                        accent = Cyan, accentSoft = CyanSoft,
+                        onStop = { stopAll() },
+                    )
                     JarvisTab.KANTOR -> KantorScreen(
                         settings = settings, messages = roomMessages, status = roomStatus,
                         onJoined = { token ->
@@ -766,7 +805,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
             title = { Text("Izin dulu ya Kyra", color = CyanSoft) },
             text = {
                 Column {
-                    Text("Jarvis mau memakai tool MCP (${pending.tool}):", color = Ink)
+                    Text("Jarvis mau melakukan aksi ini (${pending.tool}):", color = Ink)
                     Spacer(Modifier.height(8.dp))
                     Text(
                         pending.args.toString(2).take(1200),
@@ -2110,6 +2149,8 @@ private fun KenaliSuarakuSection(
     val scope = rememberCoroutineScope()
     val store = remember { SettingsStore(context) }
     var enrolled by remember { mutableStateOf(store.hasOwnerEmbedding()) }
+    var verified by remember { mutableStateOf(store.load().speakerVerified) }
+    var testingVoice by remember { mutableStateOf(false) }
     var recordingStep by remember { mutableStateOf(-1) } // -1 diam, 0..2 kalimat
     var status by remember { mutableStateOf<String?>(null) }
     val capture = remember { MicCapture() }
@@ -2162,9 +2203,57 @@ private fun KenaliSuarakuSection(
                     runCatching { store.saveOwnerEmbedding(avg) }
                         .onSuccess {
                             enrolled = true
-                            status = "Suaramu terdaftar Kyra. Sekarang toggle \"Hanya suara saya\" bisa dinyalakan."
+                            verified = false
+                            status = "Suaramu terdaftar Kyra. Ketuk \"Tes suaraku\" dulu untuk " +
+                                "memastikan skornya lolos, baru nyalakan toggle \"Hanya suara saya\"."
                         }
                         .onFailure { status = it.message ?: "Gagal menyimpan embedding." }
+                }
+            }
+        }
+    }
+
+    fun startVoiceTest() {
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            onNotice("Izin mic belum diberikan Kyra, tes suara butuh mic.")
+            return
+        }
+        if (!capture.start()) {
+            status = "Mic tidak bisa dibuka untuk tes Kyra. Tutup app lain yang memakai mic."
+            return
+        }
+        testingVoice = true
+        status = "Tes suaraku: bicara bebas 3-4 detik, lalu ketuk Selesai tes."
+    }
+
+    fun finishVoiceTest() {
+        val samples = capture.stop()
+        testingVoice = false
+        status = "Menghitung skor suaramu…"
+        scope.launch {
+            val owner = store.ownerEmbedding()
+            val score = if (owner == null) null else withContext(Dispatchers.Default) {
+                SpeakerVerifier.score(context, owner, samples)
+            }
+            when {
+                owner == null -> status = "Belum ada sidik suara terdaftar Kyra."
+                score == null -> status = "Audio tes kosong/terlalu pendek Kyra (skor tidak bisa " +
+                    "dihitung). Bicara lebih dekat ke mic, 3-4 detik."
+                score >= threshold -> {
+                    verified = true
+                    store.setSpeakerVerified(true)
+                    status = "Skor suaramu ${"%.2f".format(score)} >= threshold " +
+                        "${"%.2f".format(threshold)} — LULOS Kyra. Toggle \"Hanya suara saya\" aman dinyalakan."
+                }
+                else -> {
+                    verified = false
+                    store.setSpeakerVerified(false)
+                    status = "Skor suaramu ${"%.2f".format(score)} < threshold " +
+                        "${"%.2f".format(threshold)} — belum lolos. Turunkan threshold di bawah " +
+                        "atau rekam ulang 3 kalimat di ruangan yang sama."
                 }
             }
         }
@@ -2206,6 +2295,7 @@ private fun KenaliSuarakuSection(
                 OutlinedButton(onClick = {
                     store.clearOwnerEmbedding()
                     enrolled = false
+                    verified = false
                     onHanyaSuaraSaya(false)
                     status = "Sidik suara dihapus Kyra, toggle Hanya suara saya ikut mati."
                 }) { Text("Hapus sidik suara", color = Danger) }
@@ -2215,6 +2305,28 @@ private fun KenaliSuarakuSection(
     status?.let {
         Spacer(Modifier.height(6.dp))
         Text(it, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+    }
+    if (enrolled && !verified) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "⚠ Enrollment belum terverifikasi: suaramu belum pernah lolos \"Tes suaraku\". " +
+                "Tes dulu dan lihat skornya sebelum menyalakan \"Hanya suara saya\", " +
+                "supaya kamu tidak ditolak Jarvis sendiri.",
+            color = Danger, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+    }
+    if (enrolled) {
+        Spacer(Modifier.height(8.dp))
+        if (testingVoice) {
+            Button(
+                onClick = { finishVoiceTest() },
+                colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Color.Black),
+            ) { Text("Selesai tes") }
+        } else {
+            OutlinedButton(onClick = { startVoiceTest() }) {
+                Text("Tes suaraku (lihat skor)", color = CyanSoft)
+            }
+        }
     }
     Spacer(Modifier.height(12.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
