@@ -25,6 +25,13 @@ data class JarvisSettings(
     val memoraUrl: String = "",
     val memoraApiKey: String = "",
     val ttsOn: Boolean = true,
+    /** "cewek" atau "cowok". */
+    val voiceGender: String = "cewek",
+    /** "online" = suara neural Microsoft Edge (teks dikirim ke Microsoft); selain itu TTS bawaan HP. */
+    val voiceEngine: String = "online",
+    val voiceRate: Float = 0.98f,
+    val voicePitch: Float = 1.0f,
+    val orbStyle: Int = 1,
     val dengarTerus: Boolean = false,
     val officeBaseUrl: String = "https://musetalk-room.untolds.workers.dev",
     val officeName: String = "jarvis",
@@ -109,6 +116,11 @@ class SettingsStore(context: Context) {
         memoraUrl = prefs.getString(KEY_MEMORA_URL, "") ?: "",
         memoraApiKey = SecretCipher.decode(prefs.getString(KEY_MEMORA_KEY, "") ?: ""),
         ttsOn = prefs.getBoolean(KEY_TTS, true),
+        voiceGender = prefs.getString(KEY_VOICE_GENDER, "cewek") ?: "cewek",
+        voiceEngine = prefs.getString(KEY_VOICE_ENGINE, "online") ?: "online",
+        voiceRate = prefs.getFloat(KEY_VOICE_RATE, 0.98f),
+        voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 1.0f),
+        orbStyle = prefs.getInt(KEY_ORB_STYLE, 1),
         dengarTerus = prefs.getBoolean(KEY_DENGAR, false),
         officeBaseUrl = prefs.getString(KEY_OFFICE_URL, "https://musetalk-room.untolds.workers.dev")
             ?: "https://musetalk-room.untolds.workers.dev",
@@ -130,6 +142,11 @@ class SettingsStore(context: Context) {
             .putString(KEY_MEMORA_URL, settings.memoraUrl.trim())
             .putString(KEY_MEMORA_KEY, memoraKey)
             .putBoolean(KEY_TTS, settings.ttsOn)
+            .putString(KEY_VOICE_GENDER, settings.voiceGender)
+            .putString(KEY_VOICE_ENGINE, settings.voiceEngine)
+            .putFloat(KEY_VOICE_RATE, settings.voiceRate)
+            .putFloat(KEY_VOICE_PITCH, settings.voicePitch)
+            .putInt(KEY_ORB_STYLE, settings.orbStyle)
             .putBoolean(KEY_DENGAR, settings.dengarTerus)
             .putString(KEY_OFFICE_URL, settings.officeBaseUrl.trim().trimEnd('/'))
             .putString(KEY_OFFICE_NAME, settings.officeName.trim().ifBlank { "jarvis" })
@@ -165,6 +182,11 @@ class SettingsStore(context: Context) {
         const val KEY_MEMORA_URL = "memora_url"
         const val KEY_MEMORA_KEY = "memora_key_enc"
         const val KEY_TTS = "tts_on"
+        const val KEY_VOICE_GENDER = "voice_gender"
+        const val KEY_VOICE_ENGINE = "voice_engine"
+        const val KEY_VOICE_RATE = "voice_rate"
+        const val KEY_VOICE_PITCH = "voice_pitch"
+        const val KEY_ORB_STYLE = "orb_style"
         const val KEY_DENGAR = "dengar_terus"
         const val KEY_OFFICE_URL = "office_url"
         const val KEY_OFFICE_NAME = "office_name"
