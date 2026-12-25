@@ -81,9 +81,37 @@ object SpeakerVerifier {
     }
 
     /**
-     * True hanya bila suara cocok dengan embedding pemilik pada threshold.
-     * Gagal apa pun (model/audio/embedding rusak) = false: fail-closed,
-     * perintah diabaikan, bukan diloloskan.
+     * Audio verifikasi layak dinilai? Kosong/terlalu pendek/nyaris senyap
+     * (RMS+peak di bawah lantai) berarti jalur AudioRecord paralel bisu di
+     * HP ini (kejadian nyata di HP Kyra: skor persis 0,00 berulang) —
+     * bukan bukti suara orang lain.
+     */
+    fun audioUsable(samples: FloatArray): Boolean {
+        if (samples.size < MIN_SAMPLES) return false
+        var sumSq = 0.0
+        var peak = 0f
+        for (v in samples) {
+            sumSq += v * v
+            val a = kotlin.math.abs(v)
+            if (a > peak) peak = a
+        }
+        val rms = sqrt(sumSq / samples.size)
+        return rms > 0.003 && peak > 0.02f
+    }
+
+    /** Skor cosine untuk tombol "Tes suaraku"; null bila audio tidak layak/model gagal. */
+    fun score(context: Context, ownerEmbedding: FloatArray, samples: FloatArray): Float? {
+        if (!audioUsable(samples)) return null
+        val candidate = embedding(context, samples) ?: return null
+        if (candidate.size != ownerEmbedding.size) return null
+        return cosine(ownerEmbedding, candidate)
+    }
+
+    /**
+     * FAIL-SAFE (perbaikan tes HP Kyra): audio kosong/terlalu pendek/skor
+     * persis 0 = verifikasi DILEWATI ([VerifyResult.skipped]=true), perintah
+     * tetap jalan dan dicatat — jangan menolak pemilik gara-gara mic paralel
+     * bisu. Penolakan hanya bila ada audio nyata dan skor di bawah threshold.
      */
     fun verify(
         context: Context,
@@ -91,8 +119,11 @@ object SpeakerVerifier {
         samples: FloatArray,
         threshold: Float,
     ): VerifyResult {
+        if (!audioUsable(samples)) {
+            return VerifyResult(false, 0f, "audio verifikasi kosong", skipped = true)
+        }
         val candidate = embedding(context, samples)
-            ?: return VerifyResult(false, 0f, "audio terlalu pendek atau model gagal")
+            ?: return VerifyResult(false, 0f, "model gagal memproses audio", skipped = true)
         if (candidate.size != ownerEmbedding.size) {
             return VerifyResult(false, 0f, "dimensi embedding tidak sama, daftar ulang suara")
         }
@@ -106,6 +137,9 @@ object SpeakerVerifier {
                 manager.release()
             }
         }.getOrDefault(false)
+        if (!ok && score == 0f) {
+            return VerifyResult(false, 0f, "skor persis 0, audio dianggap kosong", skipped = true)
+        }
         return VerifyResult(ok, score, if (ok) "suara pemilik" else "suara tidak dikenali")
     }
 
@@ -127,7 +161,7 @@ object SpeakerVerifier {
         return avg
     }
 
-    data class VerifyResult(val ok: Boolean, val score: Float, val reason: String)
+    data class VerifyResult(val ok: Boolean, val score: Float, val reason: String, val skipped: Boolean = false)
 
     private const val OWNER_NAME = "pemilik"
 }
@@ -138,8 +172,8 @@ object SpeakerVerifier {
  * "Hanya suara saya" aktif Jarvis merekam jalur AudioRecord ini BERSAMAAN
  * dengan recognizer, lalu memverifikasi sebelum perintah dijalankan.
  * Trade-off jujur: sebagian HP/OEM tidak mengizinkan dua klien mic sekaligus
- * (salah satu bisa bisu) — kalau itu terjadi verifikasi gagal tertutup dan
- * perintah diabaikan; matikan toggle untuk kembali ke jalur biasa.
+ * (salah satu bisa bisu) — kalau audio verifikasi kosong, verifikasi
+ * DILEWATI (fail-safe) dan perintah tetap jalan, bukan ditolak.
  * Sampel hanya di memori, dibuang setelah verifikasi.
  */
 class MicCapture {

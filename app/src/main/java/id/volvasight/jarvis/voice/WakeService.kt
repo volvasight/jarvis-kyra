@@ -111,10 +111,14 @@ class WakeService : Service() {
                     SpeakerVerifier.verify(this, it, samples, settings.speakerThreshold)
                 }
                 handler.post {
-                    if (result?.ok == true) {
+                    if (result?.ok == true || result?.skipped == true || result == null) {
+                        // Fail-safe: audio verifikasi kosong = dilewati, bukan ditolak.
+                        if (result?.skipped == true) {
+                            android.util.Log.i("JarvisWake", "verifikasi dilewati (audio kosong)")
+                        }
                         handleHeardVerified(heard)
                     } else {
-                        // Fail-closed: suara tidak dikenali, perintah diabaikan.
+                        // Audio nyata tapi skor di bawah threshold: diabaikan.
                         android.util.Log.i(
                             "JarvisWake",
                             "suara tidak dikenali (skor ${result?.score ?: 0f}), diabaikan",
