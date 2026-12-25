@@ -95,6 +95,8 @@ data class JarvisSettings(
     val hanyaSuaraSaya: Boolean = false,
     /** Threshold cosine verifikasi suara; bawaan contoh resmi sherpa-onnx 0.6. */
     val speakerThreshold: Float = 0.6f,
+    /** Enrollment sudah terbukti cocok sekali lewat "Tes suaraku" (skor >= threshold). */
+    val speakerVerified: Boolean = false,
     val micSelaluOn: Boolean = true,
     /** Navbar+header+baris mic sembunyi otomatis di layar Ngobrol. Default on. */
     val navbarAutoHide: Boolean = true,
@@ -241,6 +243,7 @@ class SettingsStore(context: Context) {
         dengarTerus = prefs.getBoolean(KEY_DENGAR, false),
         hanyaSuaraSaya = prefs.getBoolean(KEY_HANYA_SUARA, false),
         speakerThreshold = prefs.getFloat(KEY_SPEAKER_THRESHOLD, 0.6f),
+        speakerVerified = prefs.getBoolean(KEY_SPEAKER_VERIFIED, false),
         micSelaluOn = prefs.getBoolean(KEY_MIC_SELALU, true),
         navbarAutoHide = prefs.getBoolean(KEY_NAVBAR_AUTO_HIDE, true),
         officeBaseUrl = prefs.getString(KEY_OFFICE_URL, "https://musetalk-room.untolds.workers.dev")
@@ -284,6 +287,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_DENGAR, settings.dengarTerus)
             .putBoolean(KEY_HANYA_SUARA, settings.hanyaSuaraSaya)
             .putFloat(KEY_SPEAKER_THRESHOLD, settings.speakerThreshold)
+            .putBoolean(KEY_SPEAKER_VERIFIED, settings.speakerVerified)
             .putBoolean(KEY_MIC_SELALU, settings.micSelaluOn)
             .putBoolean(KEY_NAVBAR_AUTO_HIDE, settings.navbarAutoHide)
             .putString(KEY_OFFICE_URL, settings.officeBaseUrl.trim().trimEnd('/'))
@@ -302,7 +306,12 @@ class SettingsStore(context: Context) {
      */
     fun saveOwnerEmbedding(embedding: FloatArray) {
         val plain = embedding.joinToString(",")
-        prefs.edit().putString(KEY_OWNER_EMBEDDING, SecretCipher.encode(plain)).apply()
+        prefs.edit().putString(KEY_OWNER_EMBEDDING, SecretCipher.encode(plain))
+            .putBoolean(KEY_SPEAKER_VERIFIED, false).apply()
+    }
+
+    fun setSpeakerVerified(value: Boolean) {
+        prefs.edit().putBoolean(KEY_SPEAKER_VERIFIED, value).apply()
     }
 
     fun ownerEmbedding(): FloatArray? {
@@ -317,7 +326,8 @@ class SettingsStore(context: Context) {
 
     fun clearOwnerEmbedding() {
         prefs.edit().remove(KEY_OWNER_EMBEDDING)
-            .putBoolean(KEY_HANYA_SUARA, false).apply()
+            .putBoolean(KEY_HANYA_SUARA, false)
+            .putBoolean(KEY_SPEAKER_VERIFIED, false).apply()
     }
 
     fun allowedApps(): Set<String> =
@@ -437,6 +447,7 @@ class SettingsStore(context: Context) {
         const val KEY_TANYA_PAIJO = "tanya_paijo"
         const val KEY_HANYA_SUARA = "hanya_suara_saya"
         const val KEY_SPEAKER_THRESHOLD = "speaker_threshold"
+        const val KEY_SPEAKER_VERIFIED = "speaker_verified"
         const val KEY_OWNER_EMBEDDING = "owner_embedding_enc"
         const val KEY_BRAINS = "brains_enc"
         const val KEY_VOICE_PRESET = "voice_preset"
