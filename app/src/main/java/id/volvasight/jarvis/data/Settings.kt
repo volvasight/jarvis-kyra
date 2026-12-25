@@ -41,14 +41,14 @@ data class BrainProfile(
  */
 enum class VoicePreset(
     val label: String, val desc: String,
-    val gender: String, val pitch: Float, val rate: Float,
+    val gender: String, val pitch: Float, val rate: Float, val edgeVoice: String,
 ) {
-    JARVIS("JARVIS", "Cowok tenang berwibawa", "cowok", 0.88f, 0.95f),
-    FRIDAY("FRIDAY", "Cewek cerdas sigap", "cewek", 1.02f, 1.06f),
-    ULTRON("ULTRON", "Cowok dalam dingin", "cowok", 0.72f, 0.88f),
-    LEMBUT("Lembut", "Cewek lembut pelan", "cewek", 1.08f, 0.92f),
-    SEKSI("Seksi", "Cewek dewasa percaya diri", "cewek", 0.94f, 0.94f),
-    KUSTOM("Kustom", "Gender + slider manual", "", 1.0f, 1.0f),
+    JARVIS("JARVIS", "Cowok tenang berwibawa (Andrew)", "cowok", 0.92f, 0.97f, "en-US-AndrewMultilingualNeural"),
+    FRIDAY("FRIDAY", "Cewek cerdas sigap (Ava)", "cewek", 1.0f, 1.05f, "en-US-AvaMultilingualNeural"),
+    ULTRON("ULTRON", "Cowok dalam dingin (Brian)", "cowok", 0.78f, 0.9f, "en-US-BrianMultilingualNeural"),
+    LEMBUT("Lembut", "Cewek lembut pelan (Emma)", "cewek", 1.04f, 0.93f, "en-US-EmmaMultilingualNeural"),
+    SEKSI("Seksi", "Cewek dewasa percaya diri (Ava)", "cewek", 0.94f, 0.94f, "en-US-AvaMultilingualNeural"),
+    KUSTOM("Kustom", "Voice library + slider manual", "", 1.0f, 1.0f, ""),
 }
 
 /**
@@ -75,6 +75,27 @@ data class McpServer(
         .replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "mcp" }
 }
 
+
+/**
+ * Library suara neural Microsoft Edge (readaloud) yang bisa dipilih Kyra.
+ * Riset 2026-12-25: id-ID resmi hanya Gadis/Ardi; tetangga serumpun
+ * (Jawa/Sunda) + multilingual en-US bisa membaca teks Indonesia
+ * (aksennya beda-beda, Kyra dengar contohnya lalu pilih). Nama voice
+ * diverifikasi dari daftar voice Microsoft/edge-tts.
+ */
+data class EdgeVoice(val id: String, val label: String, val desc: String, val lang: String)
+val EDGE_VOICE_LIBRARY = listOf(
+    EdgeVoice("", "Otomatis (preset)", "Ikut preset karakter di bawah", "en-US"),
+    EdgeVoice("jv-ID-SitiNeural", "Siti", "Cewek Jawa, halus", "jv-ID"),
+    EdgeVoice("jv-ID-DimasNeural", "Dimas", "Cowok Jawa, halus", "jv-ID"),
+    EdgeVoice("su-ID-TutiNeural", "Tuti", "Cewek Sunda, ramah", "su-ID"),
+    EdgeVoice("su-ID-JajangNeural", "Jajang", "Cowok Sunda, ramah", "su-ID"),
+    EdgeVoice("en-US-AvaMultilingualNeural", "Ava", "Cewek multilingual, natural modern", "en-US"),
+    EdgeVoice("en-US-AndrewMultilingualNeural", "Andrew", "Cowok multilingual, hangat modern", "en-US"),
+    EdgeVoice("en-US-BrianMultilingualNeural", "Brian", "Cowok multilingual, santai", "en-US"),
+    EdgeVoice("en-US-EmmaMultilingualNeural", "Emma", "Cewek multilingual, ceria", "en-US"),
+)
+
 data class JarvisSettings(
     val preset: BrainPreset = BrainPreset.NINE_ROUTER,
     val baseUrl: String = "",
@@ -87,6 +108,12 @@ data class JarvisSettings(
     val voiceGender: String = "cewek",
     /** "online" = suara neural Microsoft Edge (teks dikirim ke Microsoft); selain itu TTS bawaan HP. */
     val voiceEngine: String = "online",
+    /** Voice Edge pilihan dari library; kosong = otomatis Gadis/Ardi ikut preset. */
+    val edgeVoiceId: String = "en-US-AndrewMultilingualNeural",
+    /** TTS berbayar opsional: "elevenlabs"/"openai", key+voice id milik Kyra. */
+    val ttsProvider: String = "",
+    val ttsApiKey: String = "",
+    val ttsVoiceId: String = "",
     val voiceRate: Float = 0.98f,
     val voicePitch: Float = 1.0f,
     val orbStyle: Int = 1,
@@ -113,8 +140,22 @@ data class JarvisSettings(
     val voicePreset: VoicePreset = VoicePreset.KUSTOM,
     /** Token GitHub read-only untuk update dari Releases repo private. Terenkripsi. */
     val updateGithubToken: String = "",
+    /** Token GitHub coding (Contents/PR/Actions). Kosong = pakai token update. Terenkripsi. */
+    val codingGithubToken: String = "",
     /** Terakhir cek update otomatis (epoch ms); maks 1x/jam saat app dibuka. */
     val lastUpdateCheckAt: Long = 0L,
+    /** Baca notifikasi (NotificationListener). Default mati. */
+    val notifBacaOn: Boolean = false,
+    /** Aplikasi yang boleh dibaca notifikasinya. Default kosong = tidak ada. */
+    val notifAllowlist: Set<String> = emptySet(),
+    /** Kata kunci notifikasi penting, pisah koma. */
+    val notifKataPenting: String = "",
+    /** Umumkan notifikasi penting dengan suara bila Jarvis terbuka. */
+    val notifUmumkanPenting: Boolean = false,
+    /** Briefing pagi terjadwal. Default mati. */
+    val briefingOn: Boolean = false,
+    val briefingJam: Int = 7,
+    val briefingMenit: Int = 0,
 ) {
     /** Profil yang benar-benar dicoba, urut prioritas. */
     val activeBrains: List<BrainProfile> get() = brains.filter { it.ready }
@@ -122,6 +163,7 @@ data class JarvisSettings(
     val activeMcpServers: List<McpServer> get() = mcpServers.filter { it.ready }
     val memoraServer: McpServer? get() = mcpServers.firstOrNull { it.isMemora }
     val memoraReady: Boolean get() = memoraServer?.ready ?: memoraUrl.isNotBlank()
+    val effCodingToken: String get() = codingGithubToken.ifBlank { updateGithubToken }
 
     // Suara efektif: preset karakter menimpa gender/pitch/rate manual.
     val effVoiceGender: String
@@ -241,6 +283,10 @@ class SettingsStore(context: Context) {
         ttsOn = prefs.getBoolean(KEY_TTS, true),
         voiceGender = prefs.getString(KEY_VOICE_GENDER, "cewek") ?: "cewek",
         voiceEngine = prefs.getString(KEY_VOICE_ENGINE, "online") ?: "online",
+        edgeVoiceId = prefs.getString(KEY_EDGE_VOICE, "en-US-AndrewMultilingualNeural") ?: "",
+        ttsProvider = prefs.getString(KEY_TTS_PROVIDER, "") ?: "",
+        ttsApiKey = SecretCipher.decode(prefs.getString(KEY_TTS_KEY, "") ?: ""),
+        ttsVoiceId = prefs.getString(KEY_TTS_VOICE_ID, "") ?: "",
         voiceRate = prefs.getFloat(KEY_VOICE_RATE, 0.98f),
         voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 1.0f),
         orbStyle = prefs.getInt(KEY_ORB_STYLE, 1),
@@ -262,7 +308,15 @@ class SettingsStore(context: Context) {
             VoicePreset.valueOf(prefs.getString(KEY_VOICE_PRESET, VoicePreset.KUSTOM.name)!!)
         }.getOrDefault(VoicePreset.KUSTOM),
         updateGithubToken = SecretCipher.decode(prefs.getString(KEY_UPDATE_TOKEN, "") ?: ""),
+        codingGithubToken = SecretCipher.decode(prefs.getString(KEY_CODING_TOKEN, "") ?: ""),
         lastUpdateCheckAt = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L),
+        notifBacaOn = prefs.getBoolean(KEY_NOTIF_BACA, false),
+        notifAllowlist = prefs.getStringSet(KEY_NOTIF_ALLOWLIST, emptySet()) ?: emptySet(),
+        notifKataPenting = prefs.getString(KEY_NOTIF_KATA, "") ?: "",
+        notifUmumkanPenting = prefs.getBoolean(KEY_NOTIF_UMUMKAN, false),
+        briefingOn = prefs.getBoolean(KEY_BRIEFING_ON, false),
+        briefingJam = prefs.getInt(KEY_BRIEFING_JAM, 7),
+        briefingMenit = prefs.getInt(KEY_BRIEFING_MENIT, 0),
         )
     }
 
@@ -276,6 +330,8 @@ class SettingsStore(context: Context) {
         val memoraKey = SecretCipher.encode((memoraEntry?.apiKey ?: settings.memoraApiKey).trim())
         val officeToken = SecretCipher.encode(settings.officeToken.trim())
         val updateToken = SecretCipher.encode(settings.updateGithubToken.trim())
+        val codingToken = SecretCipher.encode(settings.codingGithubToken.trim())
+        val ttsKey = SecretCipher.encode(settings.ttsApiKey.trim())
         prefs.edit()
             .putString(KEY_PRESET, settings.preset.name)
             .putString(KEY_BRAINS, brainsEnc)
@@ -288,6 +344,10 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_TTS, settings.ttsOn)
             .putString(KEY_VOICE_GENDER, settings.voiceGender)
             .putString(KEY_VOICE_ENGINE, settings.voiceEngine)
+            .putString(KEY_EDGE_VOICE, settings.edgeVoiceId)
+            .putString(KEY_TTS_PROVIDER, settings.ttsProvider)
+            .putString(KEY_TTS_KEY, ttsKey)
+            .putString(KEY_TTS_VOICE_ID, settings.ttsVoiceId.trim())
             .putFloat(KEY_VOICE_RATE, settings.voiceRate)
             .putFloat(KEY_VOICE_PITCH, settings.voicePitch)
             .putInt(KEY_ORB_STYLE, settings.orbStyle)
@@ -304,7 +364,15 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_TANYA_PAIJO, settings.tanyaPaijo)
             .putString(KEY_VOICE_PRESET, settings.voicePreset.name)
             .putString(KEY_UPDATE_TOKEN, updateToken)
+            .putString(KEY_CODING_TOKEN, codingToken)
             .putLong(KEY_LAST_UPDATE_CHECK, settings.lastUpdateCheckAt)
+            .putBoolean(KEY_NOTIF_BACA, settings.notifBacaOn)
+            .putStringSet(KEY_NOTIF_ALLOWLIST, settings.notifAllowlist)
+            .putString(KEY_NOTIF_KATA, settings.notifKataPenting)
+            .putBoolean(KEY_NOTIF_UMUMKAN, settings.notifUmumkanPenting)
+            .putBoolean(KEY_BRIEFING_ON, settings.briefingOn)
+            .putInt(KEY_BRIEFING_JAM, settings.briefingJam.coerceIn(0, 23))
+            .putInt(KEY_BRIEFING_MENIT, settings.briefingMenit.coerceIn(0, 59))
             .apply()
     }
 
@@ -447,6 +515,10 @@ class SettingsStore(context: Context) {
         const val KEY_TTS = "tts_on"
         const val KEY_VOICE_GENDER = "voice_gender"
         const val KEY_VOICE_ENGINE = "voice_engine"
+        const val KEY_EDGE_VOICE = "edge_voice_id"
+        const val KEY_TTS_PROVIDER = "tts_provider"
+        const val KEY_TTS_KEY = "tts_api_key"
+        const val KEY_TTS_VOICE_ID = "tts_voice_id"
         const val KEY_VOICE_RATE = "voice_rate"
         const val KEY_VOICE_PITCH = "voice_pitch"
         const val KEY_ORB_STYLE = "orb_style"
@@ -467,5 +539,13 @@ class SettingsStore(context: Context) {
         const val KEY_MCP_SERVERS = "mcp_servers_enc"
         const val KEY_UPDATE_TOKEN = "update_github_token_enc"
         const val KEY_LAST_UPDATE_CHECK = "last_update_check_at"
+        const val KEY_CODING_TOKEN = "coding_github_token"
+        const val KEY_NOTIF_BACA = "notif_baca_on"
+        const val KEY_NOTIF_ALLOWLIST = "notif_allowlist"
+        const val KEY_NOTIF_KATA = "notif_kata_penting"
+        const val KEY_NOTIF_UMUMKAN = "notif_umumkan_penting"
+        const val KEY_BRIEFING_ON = "briefing_on"
+        const val KEY_BRIEFING_JAM = "briefing_jam"
+        const val KEY_BRIEFING_MENIT = "briefing_menit"
     }
 }
