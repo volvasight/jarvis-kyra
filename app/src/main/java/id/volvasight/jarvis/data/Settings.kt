@@ -51,6 +51,30 @@ enum class VoicePreset(
     KUSTOM("Kustom", "Gender + slider manual", "", 1.0f, 1.0f),
 }
 
+/**
+ * Satu server MCP tersimpan (Streamable HTTP). Memora adalah entri pertama
+ * hasil migrasi; Kyra bisa menambah MCP lain. API key/bearer hanya hidup di
+ * memori + terenkripsi Keystore. [safeTools] = tool yang Kyra tandai boleh
+ * langsung (tool berisiko tetap selalu minta izin, lihat McpRisk).
+ * [knownTools] = nama tool terakhir terlihat saat Tes, untuk UI izin per tool.
+ */
+data class McpServer(
+    val id: String,
+    val name: String = "MCP baru",
+    val url: String = "",
+    val apiKey: String = "",
+    val enabled: Boolean = true,
+    val isMemora: Boolean = false,
+    val safeTools: Set<String> = emptySet(),
+    val knownTools: List<String> = emptyList(),
+) {
+    val ready: Boolean get() = enabled && url.isNotBlank()
+    val displayName: String get() = name.ifBlank { "MCP" }
+    /** Prefix nama tool ke otak, mis. memora__search_memory. */
+    val slug: String get() = displayName.lowercase()
+        .replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "mcp" }
+}
+
 data class JarvisSettings(
     val preset: BrainPreset = BrainPreset.NINE_ROUTER,
     val baseUrl: String = "",
@@ -78,14 +102,20 @@ data class JarvisSettings(
     val officeName: String = "jarvis",
     val officeToken: String = "",
     val pantauGrup: Boolean = false,
+    /** Mode "Tanya Paijo": relay pertanyaan ke Paijo asli lewat grup Kantor. */
+    val tanyaPaijo: Boolean = true,
     /** Daftar profil otak urut prioritas; yang aktif+siap dicoba berurutan (failover). */
     val brains: List<BrainProfile> = emptyList(),
+    /** Server MCP tersimpan; Memora entri pertama hasil migrasi. */
+    val mcpServers: List<McpServer> = emptyList(),
     val voicePreset: VoicePreset = VoicePreset.KUSTOM,
 ) {
     /** Profil yang benar-benar dicoba, urut prioritas. */
     val activeBrains: List<BrainProfile> get() = brains.filter { it.ready }
     val brainReady: Boolean get() = activeBrains.isNotEmpty()
-    val memoraReady: Boolean get() = memoraUrl.isNotBlank()
+    val activeMcpServers: List<McpServer> get() = mcpServers.filter { it.ready }
+    val memoraServer: McpServer? get() = mcpServers.firstOrNull { it.isMemora }
+    val memoraReady: Boolean get() = memoraServer?.ready ?: memoraUrl.isNotBlank()
 
     // Suara efektif: preset karakter menimpa gender/pitch/rate manual.
     val effVoiceGender: String
@@ -181,13 +211,27 @@ class SettingsStore(context: Context) {
                 )
             } else emptyList()
         }
+        val legacyMemoraUrl = prefs.getString(KEY_MEMORA_URL, "") ?: ""
+        val legacyMemoraKey = SecretCipher.decode(prefs.getString(KEY_MEMORA_KEY, "") ?: "")
+        val mcpServers = decodeMcpServers(
+            SecretCipher.decode(prefs.getString(KEY_MCP_SERVERS, "") ?: ""),
+        ).ifEmpty {
+            if (legacyMemoraUrl.isNotBlank() || legacyMemoraKey.isNotBlank()) {
+                listOf(
+                    McpServer(
+                        id = "memora", name = "Memora",
+                        url = legacyMemoraUrl, apiKey = legacyMemoraKey, isMemora = true,
+                    ),
+                )
+            } else emptyList()
+        }
         return JarvisSettings(
         preset = legacyPreset,
         baseUrl = legacyBase,
         brainApiKey = legacyKey,
         model = legacyModel,
-        memoraUrl = prefs.getString(KEY_MEMORA_URL, "") ?: "",
-        memoraApiKey = SecretCipher.decode(prefs.getString(KEY_MEMORA_KEY, "") ?: ""),
+        memoraUrl = legacyMemoraUrl,
+        memoraApiKey = legacyMemoraKey,
         ttsOn = prefs.getBoolean(KEY_TTS, true),
         voiceGender = prefs.getString(KEY_VOICE_GENDER, "cewek") ?: "cewek",
         voiceEngine = prefs.getString(KEY_VOICE_ENGINE, "online") ?: "online",
@@ -204,7 +248,9 @@ class SettingsStore(context: Context) {
         officeName = prefs.getString(KEY_OFFICE_NAME, "jarvis") ?: "jarvis",
         officeToken = SecretCipher.decode(prefs.getString(KEY_OFFICE_TOKEN, "") ?: ""),
         pantauGrup = prefs.getBoolean(KEY_PANTAU, false),
+        tanyaPaijo = prefs.getBoolean(KEY_TANYA_PAIJO, true),
         brains = brains,
+        mcpServers = mcpServers,
         voicePreset = runCatching {
             VoicePreset.valueOf(prefs.getString(KEY_VOICE_PRESET, VoicePreset.KUSTOM.name)!!)
         }.getOrDefault(VoicePreset.KUSTOM),
@@ -216,7 +262,9 @@ class SettingsStore(context: Context) {
         val brainsEnc = SecretCipher.encode(encodeBrains(settings.brains))
         val first = settings.brains.firstOrNull()
         val brainKey = SecretCipher.encode((first?.apiKey ?: settings.brainApiKey).trim())
-        val memoraKey = SecretCipher.encode(settings.memoraApiKey.trim())
+        val mcpEnc = SecretCipher.encode(encodeMcpServers(settings.mcpServers))
+        val memoraEntry = settings.memoraServer
+        val memoraKey = SecretCipher.encode((memoraEntry?.apiKey ?: settings.memoraApiKey).trim())
         val officeToken = SecretCipher.encode(settings.officeToken.trim())
         prefs.edit()
             .putString(KEY_PRESET, settings.preset.name)
@@ -224,7 +272,8 @@ class SettingsStore(context: Context) {
             .putString(KEY_BASE_URL, (first?.baseUrl ?: settings.baseUrl).trim().trimEnd('/'))
             .putString(KEY_BRAIN_KEY, brainKey)
             .putString(KEY_MODEL, (first?.model ?: settings.model).trim())
-            .putString(KEY_MEMORA_URL, settings.memoraUrl.trim())
+            .putString(KEY_MCP_SERVERS, mcpEnc)
+            .putString(KEY_MEMORA_URL, (memoraEntry?.url ?: settings.memoraUrl).trim())
             .putString(KEY_MEMORA_KEY, memoraKey)
             .putBoolean(KEY_TTS, settings.ttsOn)
             .putString(KEY_VOICE_GENDER, settings.voiceGender)
@@ -241,6 +290,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_OFFICE_NAME, settings.officeName.trim().ifBlank { "jarvis" })
             .putString(KEY_OFFICE_TOKEN, officeToken)
             .putBoolean(KEY_PANTAU, settings.pantauGrup)
+            .putBoolean(KEY_TANYA_PAIJO, settings.tanyaPaijo)
             .putString(KEY_VOICE_PRESET, settings.voicePreset.name)
             .apply()
     }
@@ -321,6 +371,47 @@ class SettingsStore(context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    // Seluruh daftar server MCP (termasuk API key) di-JSON lalu dienkripsi
+    // SecretCipher sebagai satu blob; tidak ada key polos di prefs/log.
+    private fun encodeMcpServers(servers: List<McpServer>): String {
+        val arr = org.json.JSONArray()
+        servers.forEach { m ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("id", m.id).put("name", m.name)
+                    .put("url", m.url.trim()).put("apiKey", m.apiKey.trim())
+                    .put("enabled", m.enabled).put("isMemora", m.isMemora)
+                    .put("safeTools", org.json.JSONArray(m.safeTools.toList()))
+                    .put("knownTools", org.json.JSONArray(m.knownTools)),
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeMcpServers(json: String): List<McpServer> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(json)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                fun strings(key: String): List<String> {
+                    val a = o.optJSONArray(key) ?: return emptyList()
+                    return List(a.length()) { a.optString(it) }.filter { it.isNotBlank() }
+                }
+                McpServer(
+                    id = o.optString("id").ifBlank { "mcp-$i" },
+                    name = o.optString("name", "MCP"),
+                    url = o.optString("url"),
+                    apiKey = o.optString("apiKey"),
+                    enabled = o.optBoolean("enabled", true),
+                    isMemora = o.optBoolean("isMemora", false),
+                    safeTools = strings("safeTools").toSet(),
+                    knownTools = strings("knownTools"),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private companion object {
         const val KEY_ALLOWED_APPS = "allowed_apps"
         const val KEY_OFFICE_CURSOR = "office_cursor"
@@ -343,10 +434,12 @@ class SettingsStore(context: Context) {
         const val KEY_OFFICE_NAME = "office_name"
         const val KEY_OFFICE_TOKEN = "office_token_enc"
         const val KEY_PANTAU = "pantau_grup"
+        const val KEY_TANYA_PAIJO = "tanya_paijo"
         const val KEY_HANYA_SUARA = "hanya_suara_saya"
         const val KEY_SPEAKER_THRESHOLD = "speaker_threshold"
         const val KEY_OWNER_EMBEDDING = "owner_embedding_enc"
         const val KEY_BRAINS = "brains_enc"
         const val KEY_VOICE_PRESET = "voice_preset"
+        const val KEY_MCP_SERVERS = "mcp_servers_enc"
     }
 }
