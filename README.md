@@ -5,7 +5,51 @@ ingatannya **Memora** di laptop Kyra, tangannya bisa mengoperasikan HP,
 suaranya Bahasa Indonesia, dan dia anggota kantor **Muse Talk** — Paijo
 (manager) memberi tugas lewat grup, Jarvis mengerjakan lalu melapor balik.
 
-Versi 0.4.3: **mode ngobrol ala voice call** — mic loop mulus
+Versi 0.4.4 (satu build gabungan atas perintah Kyra — mode panggilan + NVIDIA + library suara + coding + proaktif, tanpa versi 0.4.5/0.4.6 terpisah):
+
+- **Proaktif** — Pengaturan → **Proaktif** (default mati):
+**baca notifikasi** via NotificationListenerService (izin sistem
+dinyalakan manual Kyra) hanya untuk aplikasi **allowlist** pilihan Kyra
+(default kosong); banking/e-wallet/authenticator tidak pernah dibaca,
+**OTP/kode verifikasi tidak disimpan/dibacakan**; tersimpan lokal maks
+100/7 hari, isi hanya ke otak bila Kyra minta ringkasan
+(`proactive_notifications`). Kata kunci penting Kyra atur sendiri;
+mode umumkan membacakan notifikasi penting saat Jarvis terbuka.
+**Briefing pagi** terjadwal (jam diatur, default mati): agenda
+kalender lokal (izin READ_CALENDAR opsional) + pengingat + notifikasi
+semalam — cuaca tidak dikarang, hanya via tool MCP Kyra bila ada.
+**Pengingat lokal** dengan alarm (`proactive_add/list/delete_reminder`
++ UI; alarm inexact, bisa telat menit saat doze; dijadwalkan ulang
+setelah restart). **Share-to-Jarvis**: teks/link dari aplikasi lain
+masuk sebagai pesan chat. Wake word offline belum (urutan Kyra:
+notifikasi dulu).
+
+- **Jarvis bisa coding kayak Paijo** — tab **Coding**:
+proyek lokal di filesDir (buat/buka proyek, daftar file, editor
+monospace, simpan) dan tool otak `code_list_files/read/write/search/
+delete` (timpa/hapus wajib kartu izin + diff ringkas, path traversal
+ditolak, maks 256 KB/file). GitHub lewat token coding terenkripsi
+Keystore (fine-grained Contents + Pull requests + Actions read/write;
+kosong = pakai token update): `github_read`, buat branch, commit file
+via Contents API (**tidak pernah langsung branch utama, tidak pernah
+force**), buka PR, picu `workflow_dispatch`, pantau status CI — semua
+aksi tulis GitHub wajib kartu izin Kyra. Alur otak: riset -> tulis ->
+izin -> commit branch -> PR -> CI -> lapor. Batas jujur: build lokal
+Android di HP tidak bisa, bukti compile adalah CI GitHub; editor
+sederhana tanpa syntax highlight/autocomplete.
+
+- **Library suara baru, ganti total** — voice lama
+Gadis/Ardi dibuang (Kyra: jelek semua). Default AndrewMultilingual,
+preset JARVIS=Andrew/FRIDAY=Ava/ULTRON=Brian/Lembut=Emma/Seksi=Ava.
+Library di Pengaturan → Suara: Andrew/Ava/Brian/Emma (multilingual),
+Siti/Dimas (Jawa), Tuti/Jajang (Sunda), tiap
+voice tombol dengar contoh; online, teks dikirim ke Microsoft.
+Opsional premium API key Kyra sendiri: ElevenLabs/OpenAI TTS
+(terenkripsi Keystore, gagal jatuh ke library gratis). Offline Piper
+Indonesia ada (id_ID-news_tts-medium sherpa-onnx) tapi gaya pembaca
+berita + ~60 MB, tidak dibundel.
+
+- **Mode ngobrol ala voice call** — mic loop mulus
 dengar → berpikir → bicara → dengar lagi (restart 250 ms), **barge-in**:
 Kyra bicara menyela saat Jarvis bicara menghentikan TTS (AudioRecord
 VOICE_COMMUNICATION + AcousticEchoCanceler + ambang keras berkelanjutan
@@ -30,7 +74,24 @@ Read-only, hanya repo jarvis-kyra) di Pengaturan → Update; token terenkripsi
 Keystore, dipakai sebagai Authorization untuk cek + unduh asset APK lewat API.
 Bila repo nanti publik, token boleh dikosongkan. Paijo: tulis
 `versionCode: N` di body release agar perbandingan versi persis; tanpa itu
-aplikasi membandingkan semver tag. Tab **Pengaturan** dirombak ala dev pro:
+aplikasi membandingkan semver tag.
+
+**Update patch (delta) mulai v0.4.4** (perintah Kyra: jangan full download
+terus): bila body release punya baris metadata patch untuk versionCode yang
+terpasang, Jarvis unduh patch kecil saja, menerapkannya ke APK terpasang,
+memverifikasi sha256 hasil **byte-identik** (tanda tangan APK v2 tetap sah),
+baru membuka installer; gagal apa pun → fallback otomatis unduh full, ukuran
+patch vs full ditampilkan jujur di UI. Format `JVP1` (ops COPY/INSERT
+ter-gzip, header ukuran+sha256 basis/target; applier Kotlin murni
+`update/JarvisPatch.kt`, tanpa library native). Generator untuk Paijo tiap
+rilis: `python3 tools/make_patch.py APK_LAMA APK_BARU --from-code N
+--to-code M --out Jarvis-vX.Y.Z-fromN.jvpatch`, upload `.jvpatch` sebagai
+asset release yang sama + tempel baris `patch: from=N file=... size=...
+sha256=... targetSha256=...` yang dicetak generator ke body release.
+Contoh nyata terukur: patch v0.4.0→v0.4.2 = 12,1 MB vs full 119,7 MB
+(10,1%), rekonstruksi sha256 identik. **Catatan jujur: v0.4.2 belum kenal
+patch, jadi naik ke v0.4.4 sekali ini tetap full; patch berlaku mulai update
+sesudah v0.4.4.** Tab **Pengaturan** dirombak ala dev pro:
 daftar kategori berkelompok (Otak, Suara, Mata & Gestur, Mic & Verifikasi,
 Animasi, MCP, Kantor, Browser, Update, Tentang) dengan ikon, ringkasan
 status, pencarian pengaturan, dan sub-layar per kategori; semua kontrol lama
