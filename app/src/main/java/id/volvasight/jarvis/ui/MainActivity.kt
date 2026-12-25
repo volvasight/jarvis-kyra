@@ -11,6 +11,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -21,8 +26,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,9 +65,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +83,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -82,6 +93,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import id.volvasight.jarvis.data.BrainPreset
+import id.volvasight.jarvis.data.BrainProfile
+import id.volvasight.jarvis.data.VoicePreset
 import id.volvasight.jarvis.data.HistoryStore
 import id.volvasight.jarvis.data.JarvisSettings
 import id.volvasight.jarvis.data.SecretCipher
@@ -122,6 +135,21 @@ private val Danger = Color(0xFFFCA5A5)
 enum class JarvisTab(val label: String) { NGOBROL("Ngobrol"), MATA("Mata"), CHAT("Chat"), KANTOR("Kantor"), ATUR("Pengaturan") }
 enum class JarvisState(val label: String) {
     SIAGA("SIAGA"), MENDENGARKAN("MENDENGARKAN"), BERPIKIR("BERPIKIR"),
+}
+
+/**
+ * Perintah potong bicara (barge-in): ucapan pendek yang kata pertamanya
+ * stop/diam/berhenti/cukup, mis. "stop", "diam dulu", "berhenti Jarvis".
+ * Kalimat panjang yang kebetulan mengandung kata itu bukan perintah stop,
+ * supaya pertanyaan biasa tidak terpotong. Tidak diteruskan ke otak.
+ */
+internal fun isStopCommand(heard: String): Boolean {
+    val words = heard.lowercase()
+        .replace(Regex("[^a-z\\s]"), " ")
+        .split(Regex("\\s+"))
+        .filter { it.isNotBlank() }
+    if (words.isEmpty() || words.size > 3) return false
+    return words.first() in setOf("stop", "diam", "berhenti", "cukup")
 }
 
 class PendingApproval(val tool: String, val args: JSONObject) {
@@ -179,6 +207,19 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     var pendingRisky by remember { mutableStateOf<PendingRisky?>(null) }
     var stopped by remember { mutableStateOf(false) }
     var micMuted by remember { mutableStateOf(false) }
+    // Auto-hide navbar (layar Ngobrol): header+tab+baris mic sembunyi setelah
+    // ±3 detik tanpa sentuhan, tinggal orb+status. Sentuh layar / swipe dari
+    // bawah memunculkan lagi; tidak pernah terkunci.
+    var chromeVisible by remember { mutableStateOf(true) }
+    var interactionTick by remember { mutableStateOf(0) }
+    fun pokeChrome() { chromeVisible = true; interactionTick++ }
+    val chromeShown = tab != JarvisTab.NGOBROL || !settings.navbarAutoHide || chromeVisible
+    LaunchedEffect(tab, settings.navbarAutoHide, interactionTick, pendingApproval, pendingApp, pendingRisky) {
+        if (tab != JarvisTab.NGOBROL || !settings.navbarAutoHide) return@LaunchedEffect
+        if (pendingApproval != null || pendingApp != null || pendingRisky != null) return@LaunchedEffect
+        delay(3000)
+        chromeVisible = false
+    }
     val roomMessages = remember { mutableStateListOf<RoomMessage>() }
     var roomStatus by remember { mutableStateOf("Belum dicek.") }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -191,6 +232,14 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     // --- Suara: natural online (Edge neural) / bawaan HP, cewek-cowok ---
     val voice = remember { VoiceEngine(context) }
     DisposableEffect(Unit) { onDispose { voice.shutdown() } }
+    // Orb hidup mengikuti suara: amplitudo bicara Jarvis (VoiceEngine) dan
+    // amplitudo mic Kyra (onRmsChanged), diambil yang terbesar per frame.
+    val speakAmplitude = voice.amplitude.collectAsState()
+    val isSpeaking = voice.isSpeaking.collectAsState().value
+    var micAmplitude by remember { mutableFloatStateOf(0f) }
+    val orbAmplitude: () -> Float = {
+        maxOf(speakAmplitude.value, if (micMuted) 0f else micAmplitude)
+    }
     fun speak(text: String) {
         if (settings.ttsOn) voice.speak(text, settings)
     }
@@ -259,6 +308,15 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
         }
     }
 
+    /** Potong bicara saja (tombol STOP/tap orb/suara "stop"/gestur telapak):
+     *  player/TTS berhenti, amplitudo orb 0, status kembali Siaga. */
+    fun stopSpeaking() {
+        voice.stop()
+        micAmplitude = 0f
+        if (state != JarvisState.BERPIKIR) state = JarvisState.SIAGA
+        spokenText = "Berhenti Kyra."
+    }
+
     fun stopAll() {
         stopped = true
         sendJob?.cancel()
@@ -267,6 +325,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
         pendingApp?.deferred?.complete(AppApproval.TOLAK)
         pendingRisky?.deferred?.complete(false)
         scope.launch { Capsule.hide(context) }
+        micAmplitude = 0f
         voice.stop()
         state = JarvisState.SIAGA
         spokenText = "Berhenti Kyra."
@@ -287,10 +346,14 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { state = JarvisState.MENDENGARKAN }
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                // rmsdB Android kira-kira -2 (sepi) .. 10 (keras).
+                micAmplitude = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() { micAmplitude = 0f }
             override fun onError(error: Int) {
+                micAmplitude = 0f
                 micCapture.stop()
                 state = JarvisState.SIAGA
                 if (settings.micSelaluOn && !micMuted &&
@@ -304,6 +367,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                 }
             }
             override fun onResults(results: Bundle?) {
+                micAmplitude = 0f
                 val heard = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
@@ -311,6 +375,14 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                 if (heard.isBlank()) {
                     micCapture.stop()
                     spokenText = "Tidak kedengaran Kyra."
+                    return
+                }
+                // Barge-in: "stop/diam/berhenti/cukup" memotong bicara
+                // langsung, tidak diteruskan ke otak (dan tidak perlu
+                // verifikasi suara: menghentikan itu selalu aman).
+                if (isStopCommand(heard)) {
+                    micCapture.stop()
+                    if (isSpeaking) stopSpeaking() else stopAll()
                     return
                 }
                 if (!settings.hanyaSuaraSaya) {
@@ -341,6 +413,14 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                 val heard = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
+                // Barge-in secepatnya: dengar kata stop saat Jarvis bicara
+                // = potong sekarang, jangan tunggu hasil final.
+                if (isSpeaking && isStopCommand(heard)) {
+                    recognizer?.cancel()
+                    micCapture.stop()
+                    stopSpeaking()
+                    return
+                }
                 if (heard.isNotBlank()) spokenText = "“$heard”"
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -422,11 +502,16 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     Scaffold(
         containerColor = Color.Black,
         bottomBar = {
+            AnimatedVisibility(
+                visible = chromeShown,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+            ) {
             NavigationBar(containerColor = Color.Black) {
                 JarvisTab.entries.forEach { item ->
                     NavigationBarItem(
                         selected = tab == item,
-                        onClick = { tab = item },
+                        onClick = { tab = item; pokeChrome() },
                         icon = { Text(when (item) {
                             JarvisTab.NGOBROL -> "◎"; JarvisTab.MATA -> "◉"; JarvisTab.CHAT -> "☰"
                             JarvisTab.KANTOR -> "▦"; JarvisTab.ATUR -> "⚙"
@@ -439,24 +524,46 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                     )
                 }
             }
+            }
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().background(Color.Black).padding(padding)) {
-            StatusHeader(settings, memoraOk)
+        Column(
+            Modifier.fillMaxSize().background(Color.Black).padding(padding)
+                // Sentuhan apa pun di layar Ngobrol memunculkan navbar lagi
+                // (diamati di pass awal, tidak mengonsumsi sentuhan).
+                .pointerInput(tab, settings.navbarAutoHide) {
+                    if (tab != JarvisTab.NGOBROL || !settings.navbarAutoHide) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.any { it.pressed }) pokeChrome()
+                        }
+                    }
+                },
+        ) {
+            AnimatedVisibility(
+                visible = chromeShown,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+            ) { StatusHeader(settings, memoraOk) }
             Box(Modifier.weight(1f)) {
                 when (tab) {
                     JarvisTab.NGOBROL -> NgobrolScreen(
                         state = state, spokenText = spokenText, orbStyle = orbStyle,
                         onMic = { micTapped() }, onStop = { stopAll() },
+                        isSpeaking = isSpeaking, onStopSpeaking = { stopSpeaking() },
                         onOpenChat = { tab = JarvisTab.CHAT },
                         micMuted = micMuted,
-                        onToggleMute = { micMuted = !micMuted; if (micMuted) { recognizer?.cancel(); state = JarvisState.SIAGA } },
+                        chromeVisible = chromeShown,
+                        onPokeChrome = { pokeChrome() },
+                        amplitude = orbAmplitude,
+                        onToggleMute = { micMuted = !micMuted; if (micMuted) { micAmplitude = 0f; recognizer?.cancel(); state = JarvisState.SIAGA } },
                     )
                     JarvisTab.MATA -> MataScreen(
                         accent = Cyan, accentSoft = CyanSoft,
                         onGesture = { gesture ->
                             when (gesture) {
-                                "Open_Palm" -> stopAll()
+                                "Open_Palm" -> if (isSpeaking) stopSpeaking() else stopAll()
                                 "Closed_Fist" -> { micMuted = true; recognizer?.cancel(); state = JarvisState.SIAGA; spokenText = "Mic dimatikan Kyra." }
                                 "Thumb_Up" -> {
                                     pendingApproval?.deferred?.complete(true)
@@ -476,6 +583,7 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                     )
                     JarvisTab.CHAT -> ChatScreen(
                         turns = turns, busy = state == JarvisState.BERPIKIR,
+                        isSpeaking = isSpeaking, onStopSpeaking = { stopSpeaking() },
                         onSend = { send(it) }, onMic = { micTapped() }, onStop = { stopAll() },
                     )
                     JarvisTab.KANTOR -> KantorScreen(
@@ -628,9 +736,14 @@ private fun StatusHeader(settings: JarvisSettings, memoraOk: Boolean?) {
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("JARVIS", color = Ink, fontWeight = FontWeight.Bold, letterSpacing = 3.sp, fontSize = 15.sp)
+        Text("JARVIS", color = Ink, fontWeight = FontWeight.Bold, letterSpacing = 3.sp, fontSize = 13.sp)
         Spacer(Modifier.weight(1f))
-        val brainLabel = if (settings.brainReady) settings.preset.label else "otak belum diatur"
+        val active = settings.activeBrains
+        val brainLabel = when {
+            active.isEmpty() -> "otak belum diatur"
+            active.size == 1 -> "otak ${active.first().displayName}"
+            else -> "otak ${active.first().displayName} (+${active.size - 1} cadangan)"
+        }
         val memoraLabel = when {
             !settings.memoraReady -> "Memora belum diatur"
             memoraOk == true -> "Memora tersambung"
@@ -639,7 +752,7 @@ private fun StatusHeader(settings: JarvisSettings, memoraOk: Boolean?) {
         }
         Text(
             "$brainLabel · $memoraLabel",
-            color = if (memoraOk == false) Danger else Muted, fontSize = 12.sp,
+            color = if (memoraOk == false) Danger else Muted, fontSize = 11.sp,
         )
     }
 }
@@ -652,11 +765,11 @@ private fun Waveform(active: Boolean) {
         animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)), label = "phase",
     )
     Row(
-        Modifier.height(36.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.height(28.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(17) { i ->
-            val h = if (active) 8 + 22 * kotlin.math.abs(kotlin.math.sin(phase + i * 0.7f)) else 6f
+            val h = if (active) 6 + 17 * kotlin.math.abs(kotlin.math.sin(phase + i * 0.7f)) else 6f
             Box(
                 Modifier.size(width = 4.dp, height = h.dp)
                     .clip(RoundedCornerShape(99.dp))
@@ -673,35 +786,64 @@ private fun NgobrolScreen(
     orbStyle: OrbStyle,
     onMic: () -> Unit,
     onStop: () -> Unit,
+    isSpeaking: Boolean,
+    onStopSpeaking: () -> Unit,
     onOpenChat: () -> Unit,
     micMuted: Boolean,
+    chromeVisible: Boolean,
+    onPokeChrome: () -> Unit,
+    amplitude: () -> Float,
     onToggleMute: () -> Unit,
 ) {
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(Modifier.height(8.dp))
-        JarvisOrb(
-            style = orbStyle,
-            mood = when (state) {
-                JarvisState.SIAGA -> OrbMood.SIAGA
-                JarvisState.MENDENGARKAN -> OrbMood.MENDENGARKAN
-                JarvisState.BERPIKIR -> OrbMood.BERPIKIR
-            },
-            modifier = Modifier.size(272.dp),
-        )
-        Spacer(Modifier.height(14.dp))
-        Text(state.label + if (micMuted) " · MIC MATI" else " · MIC ON", color = if (micMuted) Danger else CyanSoft, letterSpacing = 5.sp, fontSize = 12.sp)
-        Spacer(Modifier.height(14.dp))
-        Text(
-            spokenText, color = Ink, fontSize = 19.sp, lineHeight = 27.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.height(120.dp).verticalScroll(rememberScrollState()),
-        )
-        Waveform(active = state == JarvisState.MENDENGARKAN)
-        Spacer(Modifier.weight(1f))
-        Row(
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Orb proporsional: dibatasi lebar, tinggi area, dan batas maksimum,
+        // supaya di tengah dan tidak tertutup baris mic/tab bawah di layar kecil.
+        val orbSize = minOf(maxWidth * 0.70f, maxHeight * 0.40f, 264.dp)
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.weight(1f))
+            // Tap orb saat Jarvis bicara = STOP bicara; saat diam memunculkan navbar.
+            Box(
+                Modifier.size(orbSize)
+                    .clip(CircleShape)
+                    .clickable { if (isSpeaking) onStopSpeaking(); onPokeChrome() },
+            ) {
+                JarvisOrb(
+                    style = orbStyle,
+                    mood = when (state) {
+                        JarvisState.SIAGA -> OrbMood.SIAGA
+                        JarvisState.MENDENGARKAN -> OrbMood.MENDENGARKAN
+                        JarvisState.BERPIKIR -> OrbMood.BERPIKIR
+                    },
+                    modifier = Modifier.size(orbSize),
+                    amplitude = amplitude,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text((if (isSpeaking) "BICARA" else state.label) + if (micMuted) " · MIC MATI" else " · MIC ON", color = if (micMuted) Danger else CyanSoft, letterSpacing = 4.sp, fontSize = 11.sp)
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(), exit = fadeOut(),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        spokenText, color = Ink, fontSize = 16.sp, lineHeight = 23.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.height(92.dp).verticalScroll(rememberScrollState()),
+                    )
+                    Waveform(active = state == JarvisState.MENDENGARKAN)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+            ) {
+            Row(
             Modifier.fillMaxWidth().padding(bottom = 22.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -713,15 +855,41 @@ private fun NgobrolScreen(
                 Modifier.size(68.dp).clip(CircleShape).background(Cyan).clickable { onMic() },
                 contentAlignment = Alignment.Center,
             ) { Text("🎙", fontSize = 28.sp) }
-            if (state == JarvisState.BERPIKIR || state == JarvisState.MENDENGARKAN) {
+            if (isSpeaking || state == JarvisState.BERPIKIR || state == JarvisState.MENDENGARKAN) {
                 Button(
-                    onClick = onStop,
+                    onClick = { if (isSpeaking) onStopSpeaking() else onStop() },
+                    modifier = Modifier.height(56.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFF3B1114), contentColor = Danger,
                     ),
-                ) { Text("STOP") }
+                ) { Text("■ STOP", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
             } else {
-                Spacer(Modifier.size(width = 76.dp, height = 40.dp))
+                Spacer(Modifier.size(width = 92.dp, height = 56.dp))
+            }
+            }
+            }
+        }
+        // Immersive: strip bawah selalu bisa disentuh/swipe ke atas untuk
+        // memunculkan navbar; STOP kecil tetap tampil saat Jarvis bicara.
+        if (!chromeVisible) {
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(64.dp)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures { _, dragAmount ->
+                            if (dragAmount < 0) onPokeChrome()
+                        }
+                    }
+                    .clickable { onPokeChrome() },
+            )
+            if (isSpeaking) {
+                Button(
+                    onClick = { onStopSpeaking(); onPokeChrome() },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .padding(end = 20.dp, bottom = 76.dp).height(48.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF3B1114), contentColor = Danger,
+                    ),
+                ) { Text("■ STOP", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
             }
         }
     }
@@ -731,6 +899,8 @@ private fun NgobrolScreen(
 private fun ChatScreen(
     turns: List<ChatTurn>,
     busy: Boolean,
+    isSpeaking: Boolean,
+    onStopSpeaking: () -> Unit,
     onSend: (String) -> Unit,
     onMic: () -> Unit,
     onStop: () -> Unit,
@@ -785,6 +955,22 @@ private fun ChatScreen(
                 Text("Jarvis berpikir…", color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onStop) { Text("STOP", color = Danger) }
+            }
+        }
+        if (isSpeaking) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Jarvis lagi ngomong…", color = Muted, fontSize = 13.sp)
+                Spacer(Modifier.weight(1f))
+                Button(
+                    onClick = onStopSpeaking,
+                    modifier = Modifier.height(48.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF3B1114), contentColor = Danger,
+                    ),
+                ) { Text("■ STOP", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
             }
         }
         Row(
@@ -887,15 +1073,16 @@ private fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var preset by remember(initial) { mutableStateOf(initial.preset) }
-    var baseUrl by remember(initial) { mutableStateOf(initial.baseUrl) }
-    var brainKey by remember(initial) { mutableStateOf(initial.brainApiKey) }
-    var model by remember(initial) { mutableStateOf(initial.model) }
+    val brains = remember(initial) {
+        mutableStateListOf<BrainProfile>().apply { addAll(initial.brains) }
+    }
+    var voicePreset by remember(initial) { mutableStateOf(initial.voicePreset) }
     var memoraUrl by remember(initial) { mutableStateOf(initial.memoraUrl) }
     var memoraKey by remember(initial) { mutableStateOf(initial.memoraApiKey) }
     var ttsOn by remember(initial) { mutableStateOf(initial.ttsOn) }
     var dengarTerus by remember(initial) { mutableStateOf(initial.dengarTerus) }
     var micSelaluOn by remember(initial) { mutableStateOf(initial.micSelaluOn) }
+    var navbarAutoHide by remember(initial) { mutableStateOf(initial.navbarAutoHide) }
     var officeUrl by remember(initial) { mutableStateOf(initial.officeBaseUrl) }
     var officeName by remember(initial) { mutableStateOf(initial.officeName) }
     var pantauGrup by remember(initial) { mutableStateOf(initial.pantauGrup) }
@@ -909,9 +1096,10 @@ private fun SettingsScreen(
     var testing by remember { mutableStateOf(false) }
 
     fun current() = initial.copy(
-        preset = preset, baseUrl = baseUrl, brainApiKey = brainKey, model = model,
+        brains = brains.toList(), voicePreset = voicePreset,
         memoraUrl = memoraUrl, memoraApiKey = memoraKey, ttsOn = ttsOn,
-        dengarTerus = dengarTerus, micSelaluOn = micSelaluOn, officeBaseUrl = officeUrl, officeName = officeName,
+        dengarTerus = dengarTerus, micSelaluOn = micSelaluOn, navbarAutoHide = navbarAutoHide,
+        officeBaseUrl = officeUrl, officeName = officeName,
         pantauGrup = pantauGrup,
         voiceGender = voiceGender, voiceEngine = voiceEngine,
         voiceRate = voiceRate, voicePitch = voicePitch, orbStyle = orbStyle,
@@ -921,43 +1109,117 @@ private fun SettingsScreen(
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
     ) {
-        SectionTitle("Otak")
+        SectionTitle("Otak — banyak profil, failover otomatis")
+        Text(
+            "Simpan banyak otak (OpenCode, NVIDIA, 9router, OpenRouter, Custom, …). " +
+                "Urutan = prioritas: kalau otak pertama gagal (timeout, key ditolak, " +
+                "kuota habis, server error), Jarvis otomatis pindah ke otak berikutnya " +
+                "dan mencatatnya di jejak chat. API key terenkripsi Keystore.",
+            color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        brains.forEachIndexed { index, profile ->
+            fun update(changed: BrainProfile) { brains[index] = changed }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(Panel)
+                    .border(1.dp, if (profile.enabled) Cyan else Line, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${index + 1}. ${profile.displayName}",
+                        color = Ink, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(if (profile.enabled) "Aktif" else "Mati", color = Muted, fontSize = 12.sp)
+                    Spacer(Modifier.size(6.dp))
+                    Switch(
+                        checked = profile.enabled,
+                        onCheckedChange = { update(profile.copy(enabled = it)) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                JarvisField("Nama otak", profile.name, { update(profile.copy(name = it)) },
+                    "mis. OpenCode / NVIDIA / 9router")
+                JarvisField("Base URL", profile.baseUrl, { update(profile.copy(baseUrl = it)) },
+                    "https://…/v1")
+                JarvisField("API key", profile.apiKey, { update(profile.copy(apiKey = it)) },
+                    "kosongkan bila tanpa key", secret = true)
+                JarvisField("Model", profile.model, { update(profile.copy(model = it)) },
+                    "nama model")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        enabled = !testing,
+                        onClick = {
+                            testing = true
+                            scope.launch {
+                                runCatching { brain.testBrain(profile) }
+                                    .onSuccess { onNotice(it) }
+                                    .onFailure { onNotice(it.message ?: "Tes otak gagal.") }
+                                testing = false
+                            }
+                        },
+                    ) { Text("Tes", color = CyanSoft, fontSize = 12.sp) }
+                    OutlinedButton(
+                        enabled = index > 0,
+                        onClick = {
+                            val tmp = brains[index - 1]
+                            brains[index - 1] = brains[index]; brains[index] = tmp
+                        },
+                    ) { Text("↑", color = CyanSoft, fontSize = 12.sp) }
+                    OutlinedButton(
+                        enabled = index < brains.lastIndex,
+                        onClick = {
+                            val tmp = brains[index + 1]
+                            brains[index + 1] = brains[index]; brains[index] = tmp
+                        },
+                    ) { Text("↓", color = CyanSoft, fontSize = 12.sp) }
+                    OutlinedButton(onClick = {
+                        brains.add(
+                            index + 1,
+                            profile.copy(
+                                id = "otak-${System.nanoTime()}",
+                                name = profile.displayName + " salinan",
+                            ),
+                        )
+                    }) { Text("Duplikat", color = CyanSoft, fontSize = 12.sp) }
+                    OutlinedButton(onClick = { brains.removeAt(index) }) {
+                        Text("Hapus", color = Danger, fontSize = 12.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        Text("Tambah otak dari templat:", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BrainPreset.entries.forEach { p ->
-                val selected = preset == p
+            listOf("9router", "OpenCode", "NVIDIA", "OpenRouter", "Custom").forEach { name ->
                 Box(
                     Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(if (selected) Color(0xFF0E2A33) else Panel)
-                        .border(1.dp, if (selected) Cyan else Line, RoundedCornerShape(999.dp))
+                        .background(Panel)
+                        .border(1.dp, Line, RoundedCornerShape(999.dp))
                         .clickable {
-                            preset = p
-                            if (p.defaultBaseUrl.isNotEmpty()) baseUrl = p.defaultBaseUrl
+                            brains.add(
+                                BrainProfile(
+                                    id = "otak-${System.nanoTime()}",
+                                    name = name,
+                                    baseUrl = if (name == "OpenRouter") {
+                                        "https://openrouter.ai/api/v1"
+                                    } else "",
+                                ),
+                            )
                         }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) { Text(p.label, color = if (selected) CyanSoft else Muted, fontSize = 13.sp) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) { Text("+ $name", color = CyanSoft, fontSize = 13.sp) }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        JarvisField("Base URL", baseUrl, { baseUrl = it }, preset.baseHint)
-        JarvisField("API key otak", brainKey, { brainKey = it }, "kosongkan bila 9router tanpa key", secret = true)
-        JarvisField("Model", model, { model = it }, preset.modelHint)
+        Spacer(Modifier.height(6.dp))
         Text(
             "Catatan: http polos diizinkan khusus 9router lewat Tailscale. Di luar jaringanmu, pakai https.",
             color = Muted, fontSize = 12.sp,
         )
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            enabled = !testing,
-            onClick = {
-                testing = true
-                scope.launch {
-                    runCatching { brain.testBrain(current()) }
-                        .onSuccess { onNotice(it) }
-                        .onFailure { onNotice(it.message ?: "Tes otak gagal.") }
-                    testing = false
-                }
-            },
-        ) { Text("Tes koneksi otak", color = CyanSoft) }
 
         SectionTitle("Ingatan — Memora")
         JarvisField("URL MCP Memora", memoraUrl, { memoraUrl = it }, "https://namalaptop.tailnet.ts.net/mcp")
@@ -1031,6 +1293,32 @@ private fun SettingsScreen(
             )
         }
         Spacer(Modifier.height(10.dp))
+        Text("Preset suara karakter", color = Ink)
+        Spacer(Modifier.height(6.dp))
+        VoicePreset.entries.chunked(3).forEach { rowPresets ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowPresets.forEach { preset ->
+                    val selected = voicePreset == preset
+                    Box(
+                        Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) Panel else Color.Black)
+                            .border(1.dp, if (selected) Cyan else Line, RoundedCornerShape(999.dp))
+                            .clickable { voicePreset = preset }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(preset.label, color = if (selected) CyanSoft else Muted, fontSize = 13.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        Text(
+            voicePreset.desc + ". Jujur: preset gaya dari suara neural Gadis/Ardi " +
+                "(nada + kecepatan diatur), bukan kloning suara aktor filmnya.",
+            color = Muted, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        if (voicePreset == VoicePreset.KUSTOM) {
         Text("Suara Jarvis", color = Ink)
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1044,6 +1332,7 @@ private fun SettingsScreen(
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) { Text(label, color = if (selected) CyanSoft else Muted, fontSize = 13.sp) }
             }
+        }
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1088,6 +1377,7 @@ private fun SettingsScreen(
                 }.onFailure { onNotice("Tidak bisa membuka pengaturan TTS Kyra.") }
             }) { Text("Buka pengaturan TTS", color = CyanSoft) }
         }
+        if (voicePreset == VoicePreset.KUSTOM) {
         Spacer(Modifier.height(6.dp))
         Text("Kecepatan suara: ${"%.2f".format(voiceRate)}x", color = Muted, fontSize = 12.sp)
         Slider(
@@ -1101,9 +1391,10 @@ private fun SettingsScreen(
             valueRange = 0.7f..1.3f,
             colors = SliderDefaults.colors(thumbColor = Cyan, activeTrackColor = Cyan),
         )
+        }
         OutlinedButton(onClick = {
             scope.launch { runCatching { testVoice.testSpeak(current()) } }
-        }) { Text("Tes suara", color = CyanSoft) }
+        }) { Text("Tes suara ${voicePreset.label}", color = CyanSoft) }
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -1163,6 +1454,22 @@ private fun SettingsScreen(
             "Animasi 3D di layar Ngobrol; warna aksen aplikasi mengikuti pilihan.",
             color = Muted, fontSize = 12.sp,
         )
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Sembunyikan navbar otomatis", color = Ink)
+                Text(
+                    "Di layar Ngobrol, header + tab bawah + baris mic sembunyi setelah " +
+                        "±3 detik tanpa sentuhan, tinggal Arc-nya saja. Sentuh layar atau " +
+                        "swipe dari bawah untuk memunculkan lagi.",
+                    color = Muted, fontSize = 12.sp,
+                )
+            }
+            Switch(
+                checked = navbarAutoHide, onCheckedChange = { navbarAutoHide = it },
+                colors = SwitchDefaults.colors(checkedThumbColor = Cyan),
+            )
+        }
 
         SectionTitle("Kantor — grup Muse Talk")
         JarvisField("URL room", officeUrl, { officeUrl = it })

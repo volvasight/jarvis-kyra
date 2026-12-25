@@ -53,10 +53,14 @@ fun JarvisOrb(
     style: OrbStyle,
     mood: OrbMood,
     modifier: Modifier = Modifier,
+    // Amplitudo suara 0..1 (bicara Jarvis / mic Kyra), dibaca per frame di
+    // fase draw supaya orb hidup mengikuti kata tanpa recompose layar.
+    amplitude: () -> Float = { 0f },
 ) {
     val clock = remember { OrbClock() }
     var frame by remember { mutableLongStateOf(0L) }
     val moodNow by rememberUpdatedState(mood)
+    val amplitudeNow by rememberUpdatedState(amplitude)
 
     // Satu-satunya frame clock: fase diintegrasikan dari dt, jadi ganti mood
     // hanya mengubah kecepatan (di-lerp halus), tidak pernah melompat.
@@ -66,7 +70,7 @@ fun JarvisOrb(
             withFrameMillis { ms ->
                 if (lastMs >= 0L) {
                     val dt = ((ms - lastMs) / 1000f).coerceIn(0f, 0.05f)
-                    clock.advance(dt, moodNow)
+                    clock.advance(dt, moodNow, amplitudeNow().coerceIn(0f, 1f))
                 }
                 lastMs = ms
                 frame = ms
@@ -80,11 +84,14 @@ fun JarvisOrb(
             .semantics { contentDescription = "Orb Jarvis ${style.label}, ${mood.name.lowercase()}" },
     ) {
         frame // baca state di fase draw: redraw tiap frame tanpa recompose
-        val breath = 1f + 0.02f * sin(clock.pulse * 0.5f)
+        val amp = clock.amp
+        // Napas pelan saat diam; membesar per suku kata saat ada suara.
+        val breath = 1f + 0.015f * sin(clock.pulse * 0.5f) + amp * 0.10f
         val proj = Projector(center.x, center.y, size.minDimension * 0.31f * breath)
 
-        if (mood == OrbMood.MENDENGARKAN && style != OrbStyle.INTI_PARTIKEL) {
-            drawWaveRings(proj, style, clock, count = 3, baseRadius = 0.95f, reach = 0.62f)
+        if ((mood == OrbMood.MENDENGARKAN || amp > 0.08f) && style != OrbStyle.INTI_PARTIKEL) {
+            drawWaveRings(proj, style, clock, count = 3, baseRadius = 0.95f, reach = 0.62f,
+                strength = 0.35f + amp)
         }
         when (style) {
             OrbStyle.ARC_REACTOR -> drawArcReactor(proj, style, clock, mood)
@@ -100,6 +107,7 @@ fun JarvisOrb(
 // ---------------------------------------------------------------------------
 
 private class OrbClock {
+    var amp = 0f       // amplitudo suara tersmoothing 0..1 (attack cepat, decay lambat)
     var time = 0f      // detik, untuk bobbing/sway
     var spin = 0f      // putaran utama (rad)
     var pulse = 0f     // denyut (rad)
@@ -111,7 +119,7 @@ private class OrbClock {
     private var waveSpeed = 0.25f
     private var orbitSpeed = 0.6f
 
-    fun advance(dt: Float, mood: OrbMood) {
+    fun advance(dt: Float, mood: OrbMood, ampTarget: Float) {
         val (spinT, pulseT, waveT, orbitT) = when (mood) {
             //            spin   pulse  wave   orbit
             OrbMood.SIAGA -> Speeds(0.45f, 1.8f, 0.25f, 0.6f)          // napas pelan
@@ -119,10 +127,19 @@ private class OrbClock {
             OrbMood.BERPIKIR -> Speeds(2.6f, 3.2f, 0.5f, 2.0f)        // putaran cepat
             OrbMood.BEKERJA -> Speeds(1.5f, 4.0f, 0.8f, 5.0f)         // langkah orbit cepat
         }
+        // Amplitudo: naik cepat mengikuti suku kata, turun lebih lambat.
+        val ampCoeff = if (ampTarget > amp) (dt * 18f) else (dt * 6f)
+        amp += (ampTarget - amp) * ampCoeff.coerceAtMost(1f)
+        if (amp < 0.001f && ampTarget == 0f) amp = 0f
+
         val k = (dt * 3f).coerceAtMost(1f)
-        spinSpeed += (spinT - spinSpeed) * k
-        pulseSpeed += (pulseT - pulseSpeed) * k
-        waveSpeed += (waveT - waveSpeed) * k
+        // Diam = rotasi melambat (napas siaga); bersuara = hidup berdenyut.
+        val spinLive = spinT * (0.45f + amp * 1.15f)
+        val pulseLive = pulseT + amp * 6f
+        val waveLive = waveT + amp * 1.6f
+        spinSpeed += (spinLive - spinSpeed) * k
+        pulseSpeed += (pulseLive - pulseSpeed) * k
+        waveSpeed += (waveLive - waveSpeed) * k
         orbitSpeed += (orbitT - orbitSpeed) * k
 
         time += dt
@@ -269,7 +286,7 @@ private fun DrawScope.drawPolyline3D(
         val cur = proj.place(points[i % points.size].scaled(scale), ax, ay, az)
         val depth = (prev.depth + cur.depth) * 0.5f
         drawLine(
-            color = color.copy(alpha = alphaFar + (alphaNear - alphaFar) * depth),
+            color = color.copy(alpha = (alphaFar + (alphaNear - alphaFar) * depth).coerceIn(0f, 1f)),
             start = prev.o, end = cur.o,
             strokeWidth = widthPx * (0.7f + 0.5f * depth),
             cap = StrokeCap.Round,
@@ -285,6 +302,7 @@ private fun DrawScope.drawPolyline3D(
 private fun DrawScope.drawOrbitRing(
     proj: Projector,
     style: OrbStyle,
+    clock: OrbClock,
     ringRadius: Float,
     ax: Float, ay: Float, az: Float,
     phase: Float,
@@ -302,7 +320,7 @@ private fun DrawScope.drawOrbitRing(
             drawLine(
                 color = style.accent.copy(alpha = 0.10f + 0.45f * depth),
                 start = p.o, end = cur.o,
-                strokeWidth = proj.radius * 0.012f * (0.7f + 0.5f * depth),
+                strokeWidth = proj.radius * (0.012f + clock.amp * 0.010f) * (0.7f + 0.5f * depth),
                 cap = StrokeCap.Round,
             )
         }
@@ -310,7 +328,7 @@ private fun DrawScope.drawOrbitRing(
             drawCircle(
                 color = lerp(style.accent, style.accentSoft, cur.depth)
                     .copy(alpha = 0.25f + 0.65f * cur.depth),
-                radius = proj.radius * 0.016f * cur.scale * (0.6f + 0.7f * cur.depth),
+                radius = proj.radius * (0.016f + clock.amp * 0.012f) * cur.scale * (0.6f + 0.7f * cur.depth),
                 center = cur.o,
             )
         }
@@ -340,11 +358,12 @@ private fun DrawScope.drawWaveRings(
     count: Int,
     baseRadius: Float,
     reach: Float,
+    strength: Float = 1f,
 ) {
     for (w in 0 until count) {
         val f = frac(clock.wave + w.toFloat() / count)
         val r = baseRadius + reach * f
-        val alpha = (1f - f) * (1f - f) * 0.55f
+        val alpha = (1f - f) * (1f - f) * 0.55f * strength.coerceIn(0f, 1.3f)
         if (alpha < 0.01f) continue
         val segments = 56
         var prev: Proj? = null
@@ -402,7 +421,7 @@ private fun DrawScope.drawArcReactor(
     mood: OrbMood,
 ) {
     drawFloorGrid(proj, style, clock)
-    drawGlow(proj, style, radiusMul = 1.25f, alpha = 0.30f)
+    drawGlow(proj, style, radiusMul = 1.25f + clock.amp * 0.25f, alpha = 0.30f + clock.amp * 0.35f)
 
     // Tiga cincin torus, masing-masing miring & berputar di sumbu berbeda.
     drawTorus(proj, style, ringR = 1.18f, tube = 0.045f,
@@ -442,7 +461,7 @@ private fun DrawScope.drawTorus(
             drawLine(
                 color = style.accent.copy(alpha = 0.12f + 0.5f * depth),
                 start = p.o, end = cur.o,
-                strokeWidth = proj.radius * 0.014f * (0.7f + 0.5f * depth),
+                strokeWidth = proj.radius * (0.014f + clock.amp * 0.014f) * (0.7f + 0.5f * depth),
                 cap = StrokeCap.Round,
             )
         }
@@ -456,8 +475,8 @@ private fun DrawScope.drawTorus(
         val p = proj.place(P3(cos(th) * rr, sin(th) * rr, tube * sin(phi)), ax, ay, az)
         drawCircle(
             color = lerp(style.accent, style.accentSoft, p.depth)
-                .copy(alpha = 0.20f + 0.75f * p.depth),
-            radius = proj.radius * 0.020f * p.scale * (0.55f + 0.8f * p.depth),
+                .copy(alpha = ((0.20f + 0.75f * p.depth) * (0.75f + clock.amp * 0.45f)).coerceIn(0f, 1f)),
+            radius = proj.radius * (0.020f + clock.amp * 0.016f) * p.scale * (0.55f + 0.8f * p.depth),
             center = p.o,
         )
     }
@@ -484,7 +503,7 @@ private fun DrawScope.drawHudTicks(proj: Projector, style: OrbStyle, clock: OrbC
 
 /** Segitiga inti berdenyut (ujung ke bawah, khas arc reactor). */
 private fun DrawScope.drawReactorTriangle(proj: Projector, style: OrbStyle, clock: OrbClock) {
-    val pulseScale = 1f + 0.09f * sin(clock.pulse)
+    val pulseScale = 1f + 0.04f * sin(clock.pulse) + clock.amp * 0.30f
     val wobble = 0.06f * sin(clock.time * 0.8f)
     fun trianglePath(radius: Float): Path {
         val path = Path()
@@ -500,7 +519,7 @@ private fun DrawScope.drawReactorTriangle(proj: Projector, style: OrbStyle, cloc
         return path
     }
     val r = proj.radius * 0.44f * pulseScale
-    drawPath(trianglePath(r * 1.35f), style.accent.copy(alpha = 0.16f))
+    drawPath(trianglePath(r * 1.35f), style.accent.copy(alpha = 0.16f + clock.amp * 0.30f))
     drawPath(trianglePath(r), lerp(style.accent, style.accentSoft, 0.45f).copy(alpha = 0.92f))
     drawPath(
         trianglePath(r),
@@ -510,7 +529,7 @@ private fun DrawScope.drawReactorTriangle(proj: Projector, style: OrbStyle, cloc
     drawPath(trianglePath(r * 0.52f), Color.Black.copy(alpha = 0.38f))
     drawCircle(
         color = Color.White.copy(alpha = 0.85f),
-        radius = proj.radius * 0.045f * pulseScale,
+        radius = proj.radius * (0.045f + clock.amp * 0.05f) * pulseScale,
         center = proj.center,
     )
 }
@@ -627,16 +646,16 @@ private fun DrawScope.drawFloorGrid(proj: Projector, style: OrbStyle, clock: Orb
 // ---------------------------------------------------------------------------
 
 private fun DrawScope.drawHologram(proj: Projector, style: OrbStyle, clock: OrbClock) {
-    drawGlow(proj, style, radiusMul = 1.3f, alpha = 0.26f)
+    drawGlow(proj, style, radiusMul = 1.3f + clock.amp * 0.25f, alpha = 0.26f + clock.amp * 0.35f)
 
     // Partikel melayang di kulit luar, berputar lambat berlawanan.
     for ((i, p) in PARTICLES.withIndex()) {
-        val bobScale = 1f + 0.05f * sin(clock.time * 1.3f + i * 1.7f)
+        val bobScale = 1f + 0.05f * sin(clock.time * 1.3f + i * 1.7f) + clock.amp * 0.28f
         val q = proj.place(p.scaled(bobScale), ax = 0.35f, ay = -clock.spin * 0.35f, az = 0f)
         drawCircle(
             color = lerp(style.accent, style.accentSoft, q.depth)
-                .copy(alpha = 0.15f + 0.6f * q.depth),
-            radius = proj.radius * 0.014f * q.scale * (0.6f + 0.7f * q.depth),
+                .copy(alpha = ((0.15f + 0.6f * q.depth) * (0.75f + clock.amp * 0.45f)).coerceIn(0f, 1f)),
+            radius = proj.radius * (0.014f + clock.amp * 0.014f) * q.scale * (0.6f + 0.7f * q.depth),
             center = q.o,
         )
     }
@@ -647,17 +666,17 @@ private fun DrawScope.drawHologram(proj: Projector, style: OrbStyle, clock: OrbC
         val equator = index == 2
         drawPolyline3D(
             proj, line,
-            scale = 0.84f,
+            scale = 0.84f + clock.amp * 0.08f,
             ax = tilt, ay = clock.spin, az = 0.12f,
             color = if (equator) style.accentSoft else style.accent,
-            widthPx = proj.radius * if (equator) 0.016f else 0.011f,
+            widthPx = proj.radius * (if (equator) 0.016f else 0.011f) * (1f + clock.amp * 0.9f),
             alphaFar = 0.07f,
-            alphaNear = if (equator) 0.85f else 0.60f,
+            alphaNear = (if (equator) 0.85f else 0.60f) * (0.8f + clock.amp * 0.35f),
         )
     }
 
     // Inti terang berdenyut.
-    val corePulse = 1f + 0.12f * sin(clock.pulse)
+    val corePulse = 1f + 0.05f * sin(clock.pulse) + clock.amp * 0.55f
     drawCircle(
         color = style.accent.copy(alpha = 0.35f),
         radius = proj.radius * 0.20f * corePulse,
@@ -671,12 +690,12 @@ private fun DrawScope.drawHologram(proj: Projector, style: OrbStyle, clock: OrbC
 
     // Dua cincin orbit miring beda arah dengan satelit.
     drawOrbitRing(
-        proj, style, ringRadius = 1.16f,
+        proj, style, clock, ringRadius = 1.16f,
         ax = 1.15f, ay = clock.spin * 0.7f, az = 0f,
         phase = clock.orbit, satellites = 2,
     )
     drawOrbitRing(
-        proj, style, ringRadius = 1.32f,
+        proj, style, clock, ringRadius = 1.32f,
         ax = 0.45f, ay = -clock.spin * 0.5f, az = 0.7f,
         phase = -clock.orbit * 0.8f, satellites = 1,
     )
@@ -692,17 +711,18 @@ private fun DrawScope.drawParticleCore(
     clock: OrbClock,
     mood: OrbMood,
 ) {
-    drawGlow(proj, style, radiusMul = 1.35f, alpha = 0.30f)
+    drawGlow(proj, style, radiusMul = 1.35f + clock.amp * 0.3f, alpha = 0.30f + clock.amp * 0.35f)
     drawWaveRings(
         proj, style, clock,
         count = if (mood == OrbMood.MENDENGARKAN) 4 else 3,
         baseRadius = 0.88f, reach = 0.68f,
+        strength = 0.4f + clock.amp,
     )
 
     val tilt = 0.42f + 0.10f * sin(clock.time * 0.45f)
     val projected = FIBONACCI.mapIndexed { i, p ->
         // Riak denyut merambat dari kutub ke kutub.
-        val ripple = 1f + 0.055f * sin(clock.pulse - p.y * 2.4f)
+        val ripple = 1f + (0.03f + clock.amp * 0.16f) * sin(clock.pulse - p.y * 2.4f) + clock.amp * 0.12f
         val q = proj.place(p.scaled(0.82f * ripple), ax = tilt, ay = clock.spin, az = 0.15f)
         Triple(i, p, q)
     }
@@ -713,14 +733,14 @@ private fun DrawScope.drawParticleCore(
             val base = if (i % 5 == 0) VIOLET else style.accent
             drawCircle(
                 color = lerp(base, style.accentSoft, q.depth)
-                    .copy(alpha = 0.18f + 0.78f * q.depth),
-                radius = proj.radius * 0.021f * q.scale * (0.5f + 0.9f * q.depth),
+                    .copy(alpha = ((0.18f + 0.78f * q.depth) * (0.75f + clock.amp * 0.45f)).coerceIn(0f, 1f)),
+                radius = proj.radius * (0.021f + clock.amp * 0.018f) * q.scale * (0.5f + 0.9f * q.depth),
                 center = q.o,
             )
         }
     }
 
-    val corePulse = 1f + 0.14f * sin(clock.pulse)
+    val corePulse = 1f + 0.05f * sin(clock.pulse) + clock.amp * 0.60f
     drawCircle(
         color = style.accent.copy(alpha = 0.40f),
         radius = proj.radius * 0.24f * corePulse,
