@@ -1,6 +1,8 @@
 package id.volvasight.jarvis.ui
 
 import android.Manifest
+import android.content.Context
+import android.media.AudioManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -38,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -115,6 +118,7 @@ import id.volvasight.jarvis.net.McpRisk
 import id.volvasight.jarvis.phone.Capsule
 import id.volvasight.jarvis.phone.HARD_BLOCKED_SUBSTRINGS
 import id.volvasight.jarvis.phone.JarvisAccessibilityService
+import id.volvasight.jarvis.voice.BargeInMonitor
 import id.volvasight.jarvis.voice.MicCapture
 import id.volvasight.jarvis.voice.SpeakerVerifier
 import id.volvasight.jarvis.voice.VoiceEngine
@@ -241,6 +245,29 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     var pendingRisky by remember { mutableStateOf<PendingRisky?>(null) }
     var stopped by remember { mutableStateOf(false) }
     var micMuted by remember { mutableStateOf(false) }
+    // Mode panggilan ala voice call: selama panggilan mic+suara dua arah
+    // mulus (loop dengar, barge-in), tombol mute/speaker/akhiri + durasi.
+    var inCall by remember { mutableStateOf(false) }
+    var callStartedAt by remember { mutableStateOf(0L) }
+    var callSeconds by remember { mutableStateOf(0L) }
+    var speakerOn by remember { mutableStateOf(true) }
+    LaunchedEffect(inCall) {
+        if (!inCall) return@LaunchedEffect
+        while (true) {
+            callSeconds = (System.currentTimeMillis() - callStartedAt) / 1000
+            delay(500)
+        }
+    }
+    fun applyCallAudio() {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (inCall) {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION") am.isSpeakerphoneOn = speakerOn
+        } else {
+            am.mode = AudioManager.MODE_NORMAL
+            @Suppress("DEPRECATION") am.isSpeakerphoneOn = false
+        }
+    }
     // Tombol "Tanya Paijo" di Ngobrol: perintah berikutnya diteruskan ke Paijo.
     var askPaijoArmed by remember { mutableStateOf(false) }
     // Auto-hide navbar (layar Ngobrol): header+tab+baris mic sembunyi setelah
@@ -473,8 +500,21 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     // membuat dia tidak bisa dengar Jarvis + gema sendiri). Lanjut lagi
     // otomatis setelah bicara selesai lewat loop mic di bawah. STOP bicara
     // tetap lewat tombol/tap orb/gestur telapak.
+    val bargeIn = remember { BargeInMonitor() }
+    DisposableEffect(Unit) { onDispose { bargeIn.stop() } }
     LaunchedEffect(isSpeaking) {
-        if (isSpeaking) stopListeningNow()
+        if (isSpeaking) {
+            stopListeningNow()
+            // Barge-in ala voice call: Kyra bicara menyela = TTS berhenti,
+            // lalu mic langsung dengar lagi (loop mic selalu on). Deteksi
+            // pakai AEC + ambang keras berkelanjutan agar gema Jarvis
+            // sendiri tidak memotong dirinya.
+            if ((settings.micSelaluOn || inCall) && !micMuted) {
+                bargeIn.start { scope.launch { stopSpeaking() } }
+            }
+        } else {
+            bargeIn.stop()
+        }
     }
     fun startListening() {
         if (isSpeaking) return
@@ -619,15 +659,15 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
     // Mic selalu on saat Jarvis dibuka (Pengaturan, default on): perintah langsung
     // tanpa wake word di dalam app. Berhenti saat mute, saat berpikir/bicara,
     // dan loop ini mati sendiri saat app background (komposisi berhenti).
-    LaunchedEffect(settings.micSelaluOn, micMuted, tab, state, isSpeaking) {
-        if (!settings.micSelaluOn || micMuted || isSpeaking) return@LaunchedEffect
+    LaunchedEffect(settings.micSelaluOn, micMuted, tab, state, isSpeaking, inCall) {
+        if ((!settings.micSelaluOn && !inCall) || micMuted || isSpeaking) return@LaunchedEffect
         if (tab == JarvisTab.ATUR || tab == JarvisTab.KANTOR || tab == JarvisTab.SKILL) return@LaunchedEffect
         if (state != JarvisState.SIAGA) return@LaunchedEffect
         val granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) return@LaunchedEffect
-        delay(600)
+        delay(250)
         if (state == JarvisState.SIAGA && !micMuted && !isSpeaking) startListening()
     }
     LaunchedEffect(voiceCommand) {
@@ -728,6 +768,21 @@ private fun JarvisApp(voiceCommand: String?, onVoiceConsumed: () -> Unit) {
                             }
                         },
                         onToggleMute = { micMuted = !micMuted; if (micMuted) { micAmplitude = 0f; recognizer?.cancel(); state = JarvisState.SIAGA } },
+                        inCall = inCall, callSeconds = callSeconds, speakerOn = speakerOn,
+                        onStartCall = {
+                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                            inCall = true; callStartedAt = System.currentTimeMillis(); callSeconds = 0
+                            micMuted = false; speakerOn = true; applyCallAudio()
+                            spokenText = "Panggilan dimulai. Halo Kyra, aku dengar."
+                            if (granted && state == JarvisState.SIAGA) startListening()
+                        },
+                        onEndCall = {
+                            inCall = false; applyCallAudio()
+                            stopSpeaking(); recognizer?.cancel(); micCapture.stop()
+                            state = JarvisState.SIAGA; spokenText = "Panggilan berakhir Kyra."
+                        },
+                        onToggleSpeaker = { speakerOn = !speakerOn; applyCallAudio() },
                     )
                     JarvisTab.MATA -> MataScreen(
                         accent = Cyan, accentSoft = CyanSoft,
@@ -974,6 +1029,12 @@ private fun NgobrolScreen(
     onToggleMute: () -> Unit,
     askPaijoArmed: Boolean = false,
     onAskPaijo: () -> Unit = {},
+    inCall: Boolean = false,
+    callSeconds: Long = 0,
+    speakerOn: Boolean = true,
+    onStartCall: () -> Unit = {},
+    onEndCall: () -> Unit = {},
+    onToggleSpeaker: () -> Unit = {},
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Orb proporsional: dibatasi lebar, tinggi area, dan batas maksimum,
@@ -1002,7 +1063,18 @@ private fun NgobrolScreen(
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Text((if (isSpeaking) "BICARA" else state.label) + if (micMuted) " · MIC MATI" else " · MIC ON", color = if (micMuted) Danger else CyanSoft, letterSpacing = 4.sp, fontSize = 11.sp)
+            Text(
+                if (inCall) {
+                    val mm = callSeconds / 60; val ss = callSeconds % 60
+                    "PANGGILAN %02d:%02d · ".format(mm, ss) +
+                        (if (isSpeaking) "JARVIS BICARA" else state.label) +
+                        if (micMuted) " · MIC MATI" else ""
+                } else {
+                    (if (isSpeaking) "BICARA" else state.label) +
+                        if (micMuted) " · MIC MATI" else " · MIC ON"
+                },
+                color = if (micMuted) Danger else CyanSoft, letterSpacing = 3.sp, fontSize = 11.sp,
+            )
             AnimatedVisibility(
                 visible = chromeVisible,
                 enter = fadeIn(), exit = fadeOut(),
@@ -1030,6 +1102,38 @@ private fun NgobrolScreen(
                         if (askPaijoArmed) "Mendengarkan pertanyaan buat Paijo…" else "Tanya Paijo",
                         color = CyanSoft, fontSize = 13.sp,
                     )
+                }
+            }
+            // Kontrol panggilan: mulai / mute / speaker / akhiri.
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!inCall) {
+                    Button(
+                        onClick = onStartCall,
+                        modifier = Modifier.height(56.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF0B3D2E), contentColor = Color(0xFF3DFFA8),
+                        ),
+                    ) { Text("📞 Mulai panggilan", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                } else {
+                    OutlinedButton(onClick = onToggleMute) {
+                        Text(if (micMuted) "🔇 Mute" else "🎙 Mic", color = if (micMuted) Danger else CyanSoft)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    OutlinedButton(onClick = onToggleSpeaker) {
+                        Text(if (speakerOn) "🔊 Speaker" else "📱 Earpiece", color = CyanSoft)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Button(
+                        onClick = onEndCall,
+                        modifier = Modifier.height(56.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF5B1116), contentColor = Color(0xFFFF6B6B),
+                        ),
+                    ) { Text("📞 Akhiri", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                 }
             }
             AnimatedVisibility(
@@ -1875,15 +1979,20 @@ private fun SettingsScreen(
                                     name = name,
                                     baseUrl = when (name) {
                                         "OpenRouter" -> "https://openrouter.ai/api/v1"
+                                        // NVIDIA NIM resmi (OpenAI-compatible):
+                                        // key nvapi-... dari build.nvidia.com
+                                        "NVIDIA" -> "https://integrate.api.nvidia.com/v1"
                                         // Meta Model API resmi (OpenAI-compatible):
                                         // model yang sama dengan Paijo, tapi BUKAN
                                         // Paijo pribadi (tanpa memori/kepribadiannya).
                                         "Meta Muse Spark (model Paijo)" -> "https://api.meta.ai/v1"
                                         else -> ""
                                     },
-                                    model = if (name == "Meta Muse Spark (model Paijo)") {
-                                        "muse-spark-1.3"
-                                    } else "",
+                                    model = when (name) {
+                                        "Meta Muse Spark (model Paijo)" -> "muse-spark-1.3"
+                                        "NVIDIA" -> "meta/llama-3.3-70b-instruct"
+                                        else -> ""
+                                    },
                                 ),
                             )
                         }
@@ -1896,7 +2005,9 @@ private fun SettingsScreen(
             "Catatan: http polos diizinkan khusus 9router lewat Tailscale. Di luar jaringanmu, pakai https. " +
                 "Templat Meta Muse Spark memakai model yang sama dengan Paijo (muse-spark-1.3) " +
                 "lewat Meta Model API resmi, key dari dev.meta.ai — itu modelnya saja, bukan Paijo " +
-                "pribadi. Buat Paijo asli, pakai mode Tanya Paijo di bawah.",
+                "pribadi. Buat Paijo asli, pakai mode Tanya Paijo di bawah. " +
+                "Templat NVIDIA sudah terisi endpoint resmi integrate.api.nvidia.com, " +
+                "tinggal tempel API key nvapi-... dari build.nvidia.com.",
             color = Muted, fontSize = 12.sp,
         )
 
