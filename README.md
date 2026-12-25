@@ -5,7 +5,7 @@ ingatannya **Memora** di laptop Kyra, tangannya bisa mengoperasikan HP,
 suaranya Bahasa Indonesia, dan dia anggota kantor **Muse Talk** — Paijo
 (manager) memberi tugas lewat grup, Jarvis mengerjakan lalu melapor balik.
 
-Versi 0.2.1: 4 fase + suara natural + animasi 3D (di bawah).
+Versi 0.3.0: 4 fase + suara natural + animasi 3D + mata/gestur + mic selalu on (di bawah). Build rilis langsung, ditandatangani kunci tetap di luar repo.
 
 ## Fase 1 — Chat + otak + Memora
 
@@ -92,3 +92,59 @@ siaga/mendengarkan/berpikir.
 - Maid Native (MIT) — pola MCP Streamable HTTP + enkripsi Keystore.
 - ClosePaw (Apache-2.0) — pola capsule + rem hard-block/izin per aplikasi.
 - judejulius/jarvis (GPL-3.0) — pola suara/island sebagai referensi saja, tanpa kode.
+
+
+## v0.3.0 — Mata, gestur, mic selalu on
+
+- **Opsi animasi** (Arc Reactor / Orb Hologram / Inti Partikel) sekarang hanya di
+  Pengaturan → Animasi Jarvis; chip ganti cepat di layar depan dihapus.
+- **Tab Mata**: kamera depan/belakang (CameraX), gestur tangan MediaPipe
+  Gesture Recognizer di perangkat (Open_Palm = STOP, Thumb_Up = setuju kartu
+  izin, Thumb_Down = tolak, Closed_Fist = mute mic, lainnya ditampilkan).
+  Kamera hanya nyala saat tab Mata aktif; frame tidak disimpan/dikirim.
+- **OCR + QR** di tab Mata (ML Kit bundled): teks/barcode terbaca ditampilkan,
+  bisa disalin atau dikirim ke chat sebagai konteks. QR berisi URL tidak
+  dibuka otomatis.
+- **Mic selalu on saat Jarvis dibuka** (Pengaturan → Suara, default on): di
+  dalam aplikasi perintah langsung tanpa kata bangun, indikator MIC ON/MATI,
+  tombol mute cepat. Di luar aplikasi tetap dengar terus kata bangun.
+- **Hanya kenal suara Kyra (verifikasi pembicara).** Pengaturan → Kenali
+  suaraku: rekam 3 kalimat contoh (AudioRecord 16 kHz mono), embedding
+  dirata-rata dan disimpan terenkripsi AES/GCM Keystore — rekaman mentah
+  tidak disimpan/dikirim. Toggle **Hanya suara saya** (default mati, hanya
+  bisa nyala setelah enrollment) + slider threshold cosine (bawaan 0,60,
+  sesuai contoh resmi sherpa-onnx). Mesin: sherpa-onnx v1.13.5 via JitPack
+  `com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5` (AAR 49 MB, 4 ABI) +
+  model 3D-Speaker ERes2Net base
+  `3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx` (39,6 MB di
+  assets, sha256 cocok checksum rilis resmi speaker-recongition-models).
+  Konsekuensi jujur: APK membengkak besar (model + native lib onnxruntime).
+  Cara kerja: SpeechRecognizer Android tidak memberi audio mentah, jadi saat
+  toggle nyala Jarvis merekam jalur AudioRecord **paralel** dengan recognizer
+  dan memverifikasi embedding sebelum perintah dijalankan (mic loop di app
+  maupun dengar-terus kata bangun). Suara tidak cocok/gagal verifikasi =
+  perintah diabaikan dan dicatat "suara tidak dikenali" (fail-closed).
+  Trade-off: sebagian HP/OEM tidak mengizinkan dua klien mic sekaligus —
+  kalau begitu verifikasi selalu gagal dan perintah suara tidak jalan;
+  matikan toggle untuk kembali normal. Ketik di Chat tidak terpengaruh.
+  Belum terbukti di HP Kyra: akurasi di ruangan berisik, mic paralel di
+  OEM-nya, dan threshold yang pas buat suaranya.
+
+### Sumber & lisensi v0.3.0 (riset sebelum ngoding)
+
+- MediaPipe Gesture Recognizer — dokumentasi Google AI Edge
+  (developers.google.com/edge/mediapipe/solutions/vision/gesture_recognizer),
+  library `com.google.mediapipe:tasks-vision:0.10.14`, model resmi
+  `gesture_recognizer.task` float16 (8,4 MB) dari
+  storage.googleapis.com/mediapipe-models — Apache-2.0, proses di perangkat.
+- ML Kit Text Recognition + Barcode Scanning — dokumentasi Google ML Kit,
+  bundled `com.google.mlkit:text-recognition:16.0.1` +
+  `com.google.mlkit:barcode-scanning:17.3.0` (model ikut APK, langsung siap).
+- CameraX 1.4.2 (androidx.camera) — Preview + ImageAnalysis.
+- sherpa-onnx speaker identification — dokumentasi k2-fsa
+  (k2-fsa.github.io/sherpa/onnx) + repo github.com/k2-fsa/sherpa-onnx
+  (kotlin-api/Speaker.kt, contoh SherpaOnnxSpeakerIdentification), Apache-2.0,
+  AAR via JitPack v1.13.5; model 3D-Speaker ERes2Net base dari rilis resmi
+  speaker-recongition-models (39.593.762 byte, sha256
+  f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498),
+  toolkit/model 3D-Speaker Apache-2.0 (github.com/modelscope/3D-Speaker).
