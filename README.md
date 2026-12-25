@@ -5,14 +5,21 @@ ingatannya **Memora** di laptop Kyra, tangannya bisa mengoperasikan HP,
 suaranya Bahasa Indonesia, dan dia anggota kantor **Muse Talk** — Paijo
 (manager) memberi tugas lewat grup, Jarvis mengerjakan lalu melapor balik.
 
-Versi 0.3.0: 4 fase + suara natural + animasi 3D + mata/gestur + mic selalu on (di bawah). Build rilis langsung, ditandatangani kunci tetap di luar repo.
+Versi 0.4.3: navbar auto-hide di layar Ngobrol — header+tab bawah+baris mic sembunyi setelah ±3 detik tanpa sentuhan (fade/slide), tinggal Arc+status; sentuh layar/tap orb/swipe dari bawah memunculkan lagi, STOP kecil tetap tampil saat Jarvis bicara, bisa dimatikan di Pengaturan → Animasi Jarvis → "Sembunyikan navbar otomatis" (default on). Versi 0.4.2: STOP bicara berlapis — tombol ■ STOP besar di Ngobrol+Chat saat Jarvis ngomong, tap orb, perintah suara "stop/diam/berhenti/cukup" (barge-in, tidak diteruskan ke otak), gestur telapak terbuka. Versi 0.4.1: orb di tengah layar Ngobrol + teks lebih proporsional. Versi 0.4.0: 4 fase + suara natural + animasi 3D hidup + mata/gestur + mic selalu on + multi-otak failover + preset suara karakter (di bawah). Build rilis langsung, ditandatangani kunci tetap di luar repo.
 
 ## Fase 1 — Chat + otak + Memora
 
-1. Tab **Pengaturan → Otak**: pilih preset.
+1. Tab **Pengaturan → Otak**: simpan **banyak profil otak** (templat 9router /
+   OpenCode / NVIDIA / OpenRouter / Custom, nama bebas). Tiap profil: base URL,
+   API key, model, toggle aktif, tombol **Tes**, urutan prioritas digeser ↑/↓,
+   bisa diduplikat/dihapus. **Failover otomatis**: otak aktif dicoba berurutan;
+   gagal timeout/jaringan atau HTTP 401/403/429/5xx → pindah otak berikutnya,
+   jejaknya tampil di chat ("Otak X gagal, pindah ke Y") tanpa menampilkan key.
+   Header menampilkan otak utama + jumlah cadangan. Profil lama v0.3.x
+   termigrasi otomatis jadi profil pertama.
    - **9router**: base URL `http://IP-tailscale-laptop:20128/v1`, model = nama combo/model di 9router. API key kosongkan bila 9router-mu tanpa key.
    - **OpenRouter**: base URL terisi otomatis, isi API key + nama model.
-   - **Custom**: endpoint OpenAI-compatible apa pun.
+   - **OpenCode/NVIDIA/Custom**: endpoint OpenAI-compatible, isi base URL + key + model dari penyedianya.
 2. **Ingatan — Memora**: URL MCP (mis. `https://namalaptop.tailnet.ts.net/mcp`) + API key Memora.
 3. Tap **Tes koneksi otak** dan **Tes Memora**, lalu **Simpan pengaturan**.
 4. Ngobrol di tab **Ngobrol** (suara) atau **Chat** (ketik). Jejak pemakaian Memora
@@ -42,7 +49,13 @@ Rem yang tidak bisa dimatikan model:
 ## Fase 3 — Suara penuh
 
 - Tap mic: bicara Bahasa Indonesia, jawaban dibacakan (TTS bisa dimatikan).
-- **Suara (v0.2.0)** Pengaturan → Suara: pilih **Cewek/Cowok** dan mesin
+- **Preset suara karakter (v0.4.0)** Pengaturan → Suara: **JARVIS** (cowok
+  tenang berwibawa), **FRIDAY** (cewek cerdas sigap), **ULTRON** (cowok dalam
+  dingin), **Lembut**, **Seksi** (cewek dewasa percaya diri), atau **Kustom**
+  (gender + slider manual). Jujur: preset gaya dari suara neural Gadis/Ardi
+  dengan nada/kecepatan diatur — **bukan kloning suara aktor filmnya**.
+  Berlaku di mesin online (SSML prosody) dan bawaan HP. Tombol Tes per preset.
+- **Suara (v0.2.0)** Pengaturan → Suara: pilih **Cewek/Cowok** (mode Kustom) dan mesin
   **Natural online** (suara neural Indonesia Gadis/Ardi via Microsoft Edge TTS —
   luwes, bukan robot; jujur: teks yang dibacakan dikirim ke server Microsoft;
   offline/gagal otomatis fallback) atau **Bawaan HP** (voice Indonesia terbaik
@@ -71,6 +84,18 @@ grid), **Orb Hologram** (cyan, bola wireframe + cincin orbit),
 **Inti Partikel** (ungu/magenta, bola partikel berdenyut).
 Warna aksen aplikasi mengikuti pilihan; animasi bereaksi ke status
 siaga/mendengarkan/berpikir.
+
+**Orb hidup mengikuti suara (v0.3.1):** Arc Reactor/Orb/Inti Partikel
+bergerak mengikuti kata yang diucapkan, bukan sekadar berputar. Suara
+natural online diukur dari gelombang audio aslinya (Visualizer Android di
+sesi MediaPlayer, RMS + smoothing attack cepat/decay lambat); TTS bawaan
+HP dari denyut per kata (`onRangeStart`) + envelope decay; suara Kyra dari
+RMS mic saat mendengarkan. Inti/segitiga membesar per suku kata, cincin
+berdenyut terang+tebal, partikel menyembur keluar, gelombang keluar saat
+amplitudo tinggi, rotasi melambat saat diam (napas siaga). Jujur: Visualizer
+butuh izin mic dan di sebagian OEM bisa gagal/diam — fallback otomatis
+denyut per kata terjadwal; engine TTS yang tidak mengirim timing kata juga
+memakai fallback yang sama.
 
 ## Batas jujur v0.2.0
 
