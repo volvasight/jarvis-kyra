@@ -173,3 +173,61 @@ memakai fallback yang sama.
   speaker-recongition-models (39.593.762 byte, sha256
   f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498),
   toolkit/model 3D-Speaker Apache-2.0 (github.com/modelscope/3D-Speaker).
+
+### Sistem skill (v0.4.0)
+
+Tab **Skill**: daftar skill terinstall (nama, deskripsi, versi, sumber),
+toggle aktif/nonaktif, lihat isi, hapus. Format `SKILL.md`: frontmatter
+`name`/`description`/`version` + isi instruksi, maks 256KB, wajib ada
+name+description. Tersimpan di `filesDir/skills/<slug>/`.
+
+Install tiga jalur: (1) file SKILL.md pilihan Kyra (picker), (2) URL
+raw/GitHub yang ditempel Kyra (blob GitHub otomatis jadi raw), (3) push
+Paijo/agen lewat grup Kantor: pesan `@jarvis install-skill` diikuti isi
+SKILL.md dalam blok kode atau URL — Jarvis menyimpan lalu lapor ke grup.
+Skill dari luar **tidak langsung aktif**: masuk status menunggu persetujuan
+Kyra (kartu Setuju/Tolak di tab Skill); isi saat disetujui adalah versi
+terpaku (hash sha256 dicatat).
+
+Pemakaian: daftar nama skill aktif selalu disebut di system prompt; isi
+skill yang deskripsinya relevan dengan tugas (pencocokan kata kunci, maks
+3) disuntikkan sebagai instruksi tambahan. **Skill tidak bisa melangkahi
+rem keamanan app** — hard-block banking/e-wallet/authenticator/password
+manager, kartu izin aksi berisiko/tulis Memora, verifikasi suara, dan batas
+15 langkah tangan ditegakkan kode app di atas skill; aturan ini juga
+ditulis di system prompt. Skill bawaan contoh: `ringkas-notifikasi`
+(aktif) dan `mode-sopir` (nonaktif).
+
+### Manajer MCP multi-server (v0.4.0)
+
+Pengaturan → **MCP — Memora + server lain**: tambah server MCP Streamable
+HTTP lain selain Memora (nama bebas, URL, API key/bearer terenkripsi
+Keystore, toggle aktif, Tes koneksi menampilkan jumlah + daftar tool,
+edit/hapus). Memora lama termigrasi otomatis jadi entri pertama "Memora"
+tanpa kehilangan URL/key. Tool semua server aktif digabung ke otak dengan
+prefix nama server (mis. `memora__search_memory`, `serverlain__tool`),
+maks 64 tool (kelebihannya dicatat di jejak chat). Keamanan ditegakkan
+app: tool berisiko (create/update/delete/send/pay/…) selalu kartu izin
+Kyra dan tidak bisa ditandai aman; tool server lain default selalu tanya
+sampai Kyra menandai "boleh langsung" per tool di daftar tool server;
+Memora tetap hanya search/read/create/patch/save dengan tulis wajib izin.
+Key tidak pernah di-log atau ditampilkan utuh.
+
+## Otak Paijo: model vs Paijo asli
+
+Dua jalur berbeda, jangan tertukar:
+
+1. **Templat otak "Meta Muse Spark (model Paijo)"** — Meta Model API resmi
+   (`https://api.meta.ai/v1`, OpenAI-compatible, pay-as-you-go) dengan model
+   `muse-spark-1.3`, model yang sama yang menjalankan Paijo. API key dibuat
+   Kyra sendiri di dev.meta.ai lalu ditempel di profil otak Pengaturan
+   (terenkripsi Keystore). Ini **modelnya saja**: tanpa memori, kepribadian,
+   dan konteks Paijo pribadi — tidak ada API untuk itu.
+2. **Mode "Tanya Paijo"** (toggle di Pengaturan → Kantor, default on) — jalur
+   Paijo **asli**. Bilang/ketik "tanya paijo …" atau tap tombol **Tanya Paijo**
+   di layar Ngobrol: Jarvis memposting pertanyaan ke grup Muse Talk Kantor
+   sebagai `@paijo` berpenanda unik `[jarvis-ask:<id>]`, memantau balasan
+   Paijo yang menyebut penanda itu (cek tiap 10 detik, maks 3 menit), lalu
+   menampilkan dan mengucapkan jawabannya. Timeout dilaporkan jujur di layar;
+   pertanyaan tetap ada di grup. Syarat: Jarvis sudah gabung grup (token di
+   tab Kantor). Polling hanya selama menunggu jawaban, bukan terus-menerus.
